@@ -14,6 +14,7 @@ import 'package:supasoka/widgets/app_header.dart';
 import 'package:supasoka/widgets/premium_ui.dart';
 import 'package:supasoka/widgets/pro_shimmer.dart';
 import 'package:supasoka/widgets/safe_network_image.dart';
+import 'package:supasoka/widgets/supasoka_loader.dart';
 
 class LiveScreen extends StatelessWidget {
   const LiveScreen({super.key});
@@ -50,9 +51,8 @@ class LiveScreen extends StatelessWidget {
         children: [
           const AppHeader(title: 'Live', subtitle: '● ON AIR'),
           Expanded(
-            child: RefreshIndicator(
-              color: t.accent,
-              onRefresh: () => context.read<ContentStore>().refresh(),
+            child: RefreshIndicator.noSpinner(
+              onRefresh: () => AppLoader.run(context.read<ContentStore>().refresh),
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   /// Approximate height of [_liveNowHeading] so empty state centers in remaining viewport.

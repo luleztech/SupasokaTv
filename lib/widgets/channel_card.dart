@@ -8,12 +8,31 @@ import 'package:supasoka/theme/brand_palette.dart';
 import 'package:supasoka/widgets/pro_shimmer.dart';
 import 'package:supasoka/widgets/safe_network_image.dart';
 
+/// Every channel card (grid, rails, skeletons) carries this orange-red outline,
+/// the same color as the splash "S".
+const Color kChannelCardBorder = BrandPalette.orangeRed;
+const double kChannelCardBorderWidth = 1.6;
+
+/// Decode width for channel thumbnails (px). Sources go up to 1440px; 720 stays crisp
+/// on 3x phones for both the 2-column grid and the Home rails.
+const int kChannelImageDecodeWidth = 720;
+
 /// 16:9 poster + title row below.
 double channelCardCellHeight(double cellWidth) => cellWidth * 9 / 16 + 44;
 
-double _channelGridPosterHeight(double cellWidth) => cellWidth * 9 / 16;
+/// Grid posters are portrait (3:4): most uploaded channel art is a 3:4 / 2:3 poster,
+/// and a 16:9 frame crops ~60% of it away (the "zoomed" look).
+const double kChannelGridPosterAspect = 3 / 4;
 
-double channelGridCellHeight(double cellWidth) => _channelGridPosterHeight(cellWidth) + 52;
+double _channelGridPosterHeight(double cellWidth) => cellWidth / kChannelGridPosterAspect;
+
+/// Gap between poster and title, and the fixed title slot (fits two lines of 11px text).
+const double kChannelGridTitleGap = 4;
+const double kChannelGridTitleSlot = 28;
+
+/// Grid cell = poster + title slot, with 2px to spare for rounding. No dead space below the title.
+double channelGridCellHeight(double cellWidth) =>
+    _channelGridPosterHeight(cellWidth) + kChannelGridTitleGap + kChannelGridTitleSlot + 2;
 
 double channelRailCellHeight(double tileWidth) => tileWidth * 9 / 16 + 44;
 
@@ -122,17 +141,19 @@ class ChannelCardSkeleton extends StatelessWidget {
     this.posterHeight,
     this.seed = 0,
     this.showTitle = true,
+    this.posterAspect = 16 / 9,
   });
 
   final double? width;
   final double? posterHeight;
   final int seed;
   final bool showTitle;
+  final double posterAspect;
 
   @override
   Widget build(BuildContext context) {
     final w = width;
-    final resolvedPosterHeight = posterHeight ?? (w != null ? w * 9 / 16 : null);
+    final resolvedPosterHeight = posterHeight ?? (w != null ? w / posterAspect : null);
     final core = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -146,9 +167,9 @@ class ChannelCardSkeleton extends StatelessWidget {
                   height: resolvedPosterHeight,
                   child: const _ChannelPosterPlaceholder(),
                 )
-              : const AspectRatio(
-                  aspectRatio: 16 / 9,
-                  child: _ChannelPosterPlaceholder(),
+              : AspectRatio(
+                  aspectRatio: posterAspect,
+                  child: const _ChannelPosterPlaceholder(),
                 ),
         ),
         if (showTitle) ...[
@@ -185,21 +206,11 @@ class _ChannelPosterPlaceholder extends StatelessWidget {
           fit: StackFit.expand,
           children: [
             const ColoredBox(color: BrandPalette.bgMid),
-            Center(
-              child: SizedBox(
-                width: 24,
-                height: 24,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2.2,
-                  color: BrandPalette.accent.withValues(alpha: 0.9),
-                ),
-              ),
-            ),
             Positioned.fill(
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: BrandPalette.white.withValues(alpha: 0.08)),
+                  border: Border.all(color: kChannelCardBorder, width: kChannelCardBorderWidth),
                 ),
               ),
             ),
@@ -340,6 +351,17 @@ class _ChannelCardState extends State<ChannelCard> {
     final resolvedPosterHeight = widget.posterHeight ??
         (w != null ? w * 9 / 16 + widget.railPosterHeightDelta : null);
 
+    final title = Text(
+      ch.name,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      textAlign: TextAlign.center,
+      style: rajdhani(11, weight: FontWeight.w700).copyWith(
+        color: BrandPalette.white.withValues(alpha: 0.88),
+        height: 1.2,
+      ),
+    );
+
     final core = GestureDetector(
       onTapDown: (_) => setState(() => _scale = 0.97),
       onTapUp: (_) => setState(() => _scale = 1),
@@ -363,7 +385,6 @@ class _ChannelCardState extends State<ChannelCard> {
                       child: _ChannelPoster(
                         ch: ch,
                         locked: widget.locked,
-                        imageLoading: _imageLoading,
                         onImageLoadingChanged: (loading) {
                           if (_imageLoading != loading) {
                             setState(() => _imageLoading = loading);
@@ -372,11 +393,11 @@ class _ChannelCardState extends State<ChannelCard> {
                       ),
                     )
                   : AspectRatio(
-                      aspectRatio: 16 / 9,
+                      aspectRatio:
+                          widget.compactGrid ? kChannelGridPosterAspect : 16 / 9,
                       child: _ChannelPoster(
                         ch: ch,
                         locked: widget.locked,
-                        imageLoading: _imageLoading,
                         onImageLoadingChanged: (loading) {
                           if (_imageLoading != loading) {
                             setState(() => _imageLoading = loading);
@@ -385,17 +406,15 @@ class _ChannelCardState extends State<ChannelCard> {
                       ),
                     ),
             ),
-            const SizedBox(height: 4),
-            Text(
-              ch.name,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: rajdhani(11, weight: FontWeight.w700).copyWith(
-                color: BrandPalette.white.withValues(alpha: 0.88),
-                height: 1.2,
-              ),
-            ),
+            const SizedBox(height: kChannelGridTitleGap),
+            if (widget.compactGrid)
+              // Fixed slot so 1- and 2-line names sit evenly and every row has the same rhythm.
+              SizedBox(
+                height: kChannelGridTitleSlot,
+                child: Center(child: title),
+              )
+            else
+              title,
           ],
         ),
       ),
@@ -410,13 +429,11 @@ class _ChannelPoster extends StatelessWidget {
   const _ChannelPoster({
     required this.ch,
     required this.locked,
-    required this.imageLoading,
     this.onImageLoadingChanged,
   });
 
   final Channel ch;
   final bool locked;
-  final bool imageLoading;
   final ValueChanged<bool>? onImageLoadingChanged;
 
   @override
@@ -432,46 +449,25 @@ class _ChannelPoster extends StatelessWidget {
               fit: BoxFit.cover,
               alignment: Alignment.center,
               placeholderColor: BrandPalette.bgDeep,
+              // Portrait art fills the frame, other shapes are shown whole (never zoomed).
+              adaptiveFit: true,
+              // Sharp on 3x screens without decoding the full 1440px source.
+              memCacheWidth: kChannelImageDecodeWidth,
               onLoadingChanged: onImageLoadingChanged,
             ),
           ),
-          Positioned.fill(
-            child: IgnorePointer(
-              child: AnimatedOpacity(
-                opacity: imageLoading ? 1 : 0,
-                duration: const Duration(milliseconds: 220),
-                child: Center(
-                  child: SizedBox(
-                    width: 22,
-                    height: 22,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: BrandPalette.accent.withValues(alpha: 0.92),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
+          // Thumbnails stay clean: no spinner, no dimming, no icon over the artwork.
+          // Premium status is shown by the small badge in the corner only.
           Positioned(
             top: 6,
             right: 6,
             child: _AccessBadge(channel: ch, lockedForViewer: locked),
           ),
-          if (locked)
-            Positioned.fill(
-              child: DecoratedBox(
-                decoration: BoxDecoration(color: BrandPalette.bgDeep.withValues(alpha: 0.45)),
-                child: const Center(
-                  child: Icon(Ionicons.lock_closed, color: BrandPalette.white, size: 22),
-                ),
-              ),
-            ),
           Positioned.fill(
             child: DecoratedBox(
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: BrandPalette.white.withValues(alpha: 0.1)),
+                border: Border.all(color: kChannelCardBorder, width: kChannelCardBorderWidth),
               ),
             ),
           ),
@@ -640,6 +636,19 @@ class _ChannelPosterCardState extends State<ChannelPosterCard> {
                         if (widget.locked)
                           ColoredBox(color: BrandPalette.bgDeep.withValues(alpha: 0.45)),
                       ],
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(
+                            color: kChannelCardBorder,
+                            width: kChannelCardBorderWidth,
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                   Positioned(

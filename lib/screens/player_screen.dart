@@ -18,6 +18,7 @@ import 'package:supasoka/player/web_playback_config.dart';
 import 'package:supasoka/player/web_stream_probe.dart';
 import 'package:supasoka/theme/app_theme.dart';
 import 'package:supasoka/theme/app_typography.dart';
+import 'package:supasoka/widgets/supasoka_loader.dart';
 import 'package:video_player/video_player.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
@@ -477,12 +478,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          SizedBox(
-                            width: 40,
-                            height: 40,
-                            child: CircularProgressIndicator(strokeWidth: 2.5, color: Color(0xFF00e5ff)),
-                          ),
-                          SizedBox(height: 16),
+                          SupasokaLoader(size: 120),
+                          SizedBox(height: 12),
                           Text(
                             'Inapakia mfululizo…',
                             style: TextStyle(color: Colors.white54, fontSize: 13, letterSpacing: 0.5),

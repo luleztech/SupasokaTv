@@ -149,6 +149,23 @@ Color _malipoAccentFromApi(int raw) {
 }
 
 class ContentStore extends ChangeNotifier {
+  ContentStore() {
+    // Premium flips after the catalog loaded (payment / restore): pre-resolve the
+    // newly openable channels so the next tap plays instantly.
+    SubscriptionStore.premiumUntilNotifier.addListener(_onPremiumChanged);
+  }
+
+  @override
+  void dispose() {
+    SubscriptionStore.premiumUntilNotifier.removeListener(_onPremiumChanged);
+    super.dispose();
+  }
+
+  void _onPremiumChanged() {
+    // Let SubscriptionStore finish invalidating the old cache first.
+    Future<void>.delayed(const Duration(milliseconds: 400), _warmPlaybackForViewer);
+  }
+
   List<Channel> _channels = [];
   List<CarouselSlide> _carousel = [];
   List<LiveMatch> _liveMatches = [];
@@ -677,8 +694,13 @@ class ContentStore extends ChangeNotifier {
       _customerCareWhatsapp = '';
     }
 
-    // Pre-resolve only what this viewer can actually open. Warming every paid channel
-    // for a non-subscriber just floods the backend with requests that end in 403.
+    _warmPlaybackForViewer();
+  }
+
+  /// Pre-resolve only what this viewer can actually open. Warming every paid channel
+  /// for a non-subscriber just floods the backend with requests that end in 403.
+  void _warmPlaybackForViewer() {
+    if (_channels.isEmpty) return;
     final canOpenPaid = SubscriptionStore.isPremiumActiveLocal();
     unawaited(
       warmPlaybackCache(

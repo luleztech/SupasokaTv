@@ -95,9 +95,15 @@ export async function importAppConfig(body: unknown): Promise<void> {
       );
     }
 
-    await client.query(
-      `TRUNCATE carousel_slides, live_matches, malipo_plans, premium_packages, channels RESTART IDENTITY CASCADE`,
-    );
+    // Row-level DELETE / upsert, NOT TRUNCATE. TRUNCATE takes an ACCESS EXCLUSIVE lock
+    // that lasts until COMMIT, so for the whole import every /playback, /config and
+    // payment-plan query queued behind it. Viewers hit the 6s client timeout and were
+    // told "this channel has no stream link yet", and payments could not read plans.
+    // With MVCC, readers keep seeing the previous catalog until the commit lands.
+    await client.query(`DELETE FROM carousel_slides`);
+    await client.query(`DELETE FROM live_matches`);
+    await client.query(`DELETE FROM malipo_plans`);
+    await client.query(`DELETE FROM premium_packages`);
 
     const channelIds = new Set<number>();
     let sort = 0;
@@ -127,7 +133,14 @@ export async function importAppConfig(body: unknown): Promise<void> {
         .find((s) => s.length > 0) ?? existingChannel?.userAgent ?? '';
       await client.query(
         `INSERT INTO channels (id, name, cat, img, free, viewers, stream_url, enabled, drm, clear_key_kid_key, audio_language, referer, origin, user_agent, sort_order, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,now())`,
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,now())
+         ON CONFLICT (id) DO UPDATE SET
+           name = EXCLUDED.name, cat = EXCLUDED.cat, img = EXCLUDED.img, free = EXCLUDED.free,
+           viewers = EXCLUDED.viewers, stream_url = EXCLUDED.stream_url, enabled = EXCLUDED.enabled,
+           drm = EXCLUDED.drm, clear_key_kid_key = EXCLUDED.clear_key_kid_key,
+           audio_language = EXCLUDED.audio_language, referer = EXCLUDED.referer,
+           origin = EXCLUDED.origin, user_agent = EXCLUDED.user_agent,
+           sort_order = EXCLUDED.sort_order, updated_at = now()`,
         [
           channelId,
           asString(ch.name, ''),
@@ -148,6 +161,8 @@ export async function importAppConfig(body: unknown): Promise<void> {
       );
       sort += 1;
     }
+    // Channels removed in the admin app (carousel / live rows were already cleared above).
+    await client.query(`DELETE FROM channels WHERE id <> ALL($1::int[])`, [[...channelIds]]);
     await client.query(
       `SELECT setval(pg_get_serial_sequence('channels','id'), (SELECT COALESCE(MAX(id),1) FROM channels))`,
     );

@@ -17,6 +17,7 @@ import 'package:supasoka/services/premium_recovery.dart';
 import 'package:supasoka/services/subscription_store.dart';
 import 'package:supasoka/theme/app_theme.dart';
 import 'package:supasoka/theme/brand_palette.dart';
+import 'package:supasoka/widgets/supasoka_loader.dart';
 
 /// Hides the Material scrollbar thumb (Common on web/desktop; keeps scrolling unchanged).
 class _NoScrollbarScrollBehavior extends MaterialScrollBehavior {
@@ -157,7 +158,14 @@ class SupasokaApp extends StatelessWidget {
                   decorationColor: Colors.transparent,
                   decorationThickness: 0,
                 ),
-                child: child ?? const SizedBox.shrink(),
+                // Splash-style loader above every screen / pushed route.
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    child ?? const SizedBox.shrink(),
+                    const Positioned.fill(child: AppLoaderOverlay()),
+                  ],
+                ),
               );
             },
             home: const _RootNavigator(),
@@ -198,14 +206,26 @@ class _RootNavigatorState extends State<_RootNavigator> with WidgetsBindingObser
     super.dispose();
   }
 
+  DateTime? _backgroundedAt;
+
+  /// Coming back after at least this long re-opens the app with the splash loader.
+  static const _resumeReloadAfter = Duration(seconds: 20);
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      _backgroundedAt = DateTime.now();
+    }
     if (state == AppLifecycleState.resumed && _loaded && mounted) {
-      unawaited(_handleAppResume());
+      final since = _backgroundedAt;
+      _backgroundedAt = null;
+      final showLoader =
+          since != null && DateTime.now().difference(since) >= _resumeReloadAfter;
+      unawaited(_handleAppResume(showLoader: showLoader));
     }
   }
 
-  Future<void> _handleAppResume() async {
+  Future<void> _handleAppResume({bool showLoader = false}) async {
     final captureApps = await _findCaptureApps();
     if (!mounted) return;
     if (captureApps.isNotEmpty) {
@@ -223,11 +243,14 @@ class _RootNavigatorState extends State<_RootNavigator> with WidgetsBindingObser
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      unawaited(() async {
-        await context.read<ContentStore>().checkUpdateFromServer();
+      final store = context.read<ContentStore>();
+      Future<void> reload() async {
+        await store.checkUpdateFromServer();
         if (!mounted) return;
-        await context.read<ContentStore>().refresh();
-      }());
+        await store.refresh();
+      }
+
+      unawaited(showLoader ? AppLoader.run(reload) : reload());
       unawaited(
         UserIdentity.registerWithBackend().then((_) async {
           if (!PushNotificationService.isReady) return;

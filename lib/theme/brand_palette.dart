@@ -8,6 +8,15 @@ abstract final class BrandPalette {
   static const accentWarm = Color(0xFFF59E0B);
   static const white = Color(0xFFF8FAFC);
 
+  /// Splash "S" colors - used for channel card borders and the payments screen.
+  static const orangeRed = Color(0xFFFF4500);
+  static const orange = Color(0xFFFF8A00);
+  static const orangeGradient = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [orange, orangeRed],
+  );
+
   static const activeGradient = LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,

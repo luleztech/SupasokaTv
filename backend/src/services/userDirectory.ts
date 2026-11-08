@@ -163,6 +163,12 @@ export async function registerPublicUser(body: unknown): Promise<RegisterPublicU
   let profileUsername = String(b.profileUsername ?? '').trim();
   if (profileUsername.length === 0) profileUsername = publicId;
   if (profileUsername.length > 160) profileUsername = profileUsername.slice(0, 160);
+  // Name the viewer typed in the app ("Jina lako"). Stored as the account's username
+  // so the same person gets the same `User-xxxxx` + name back after a reinstall.
+  let typedName = String(b.displayName ?? '').replace(/\s+/g, ' ').trim();
+  if (typedName.length > 60) typedName = typedName.slice(0, 60).trim();
+  if (typedName.length < 2 || publicIdRe.test(typedName)) typedName = '';
+  if (typedName) profileUsername = typedName;
 
   const rawPhone = String(b.legacyUserId ?? b.userNumber ?? b.phone ?? b.buyerPhone ?? '').trim();
   const phoneNorm = rawPhone ? normalizePhoneToLocal0(rawPhone) : { local: undefined as string | undefined };
@@ -189,6 +195,34 @@ export async function registerPublicUser(body: unknown): Promise<RegisterPublicU
         profileUsername = canonical.profileUsername || publicId;
       }
     }
+    // Reinstall / new handset with an expired (or never-paid) account: still hand back
+    // the id that number first registered under, so a viewer's id never changes.
+    // Only a brand-new id (no row, or a row with no phone yet) may be swapped.
+    if (!recovered) {
+      const own = await pool.query<{ legacy_user_id: string | null }>(
+        `SELECT legacy_user_id FROM users WHERE id = $1`,
+        [publicId],
+      );
+      const ownPhone = String(own.rows[0]?.legacy_user_id ?? '').trim();
+      if (!ownPhone) {
+        const prior = await pool.query<{ id: string; profile_username: string | null }>(
+          `SELECT id, profile_username
+           FROM users
+           WHERE legacy_user_id = ANY($1::text[])
+             AND id ~ '^User-[A-Za-z2-9]{5}$'
+             AND id <> $2
+           ORDER BY created_at ASC
+           LIMIT 1`,
+          [phoneIdentityCandidates(legacyUserId), publicId],
+        );
+        const hit = prior.rows[0];
+        if (hit) {
+          recovered = true;
+          publicId = hit.id;
+          profileUsername = typedName || hit.profile_username || hit.id;
+        }
+      }
+    }
   }
 
   // The first phone an account registers under is its recovery key. A later
@@ -199,6 +233,7 @@ export async function registerPublicUser(body: unknown): Promise<RegisterPublicU
      VALUES ($1, $2, NULLIF($3, ''), NULL, '', now())
      ON CONFLICT (id) DO UPDATE SET
        profile_username = CASE
+         WHEN $5::text <> '' THEN $5
          WHEN users.profile_username IS NULL OR TRIM(users.profile_username) = ''
            THEN EXCLUDED.profile_username
          ELSE users.profile_username
@@ -210,11 +245,16 @@ export async function registerPublicUser(body: unknown): Promise<RegisterPublicU
          ELSE EXCLUDED.legacy_user_id
        END,
        updated_at = now()`,
-    [publicId, profileUsername, legacyUserId, Date.now()],
+    [publicId, profileUsername, legacyUserId, Date.now(), typedName],
   );
 
   const row = await getUserPremiumRecord(publicId);
   premiumUntilMs = isPremiumUntilActive(row.premiumUntilMs) ? row.premiumUntilMs : null;
+  const stored = await pool.query<{ profile_username: string | null }>(
+    `SELECT profile_username FROM users WHERE id = $1`,
+    [publicId],
+  );
+  profileUsername = String(stored.rows[0]?.profile_username ?? '').trim() || profileUsername;
 
   return {
     publicId,

@@ -17,6 +17,7 @@ import '../player/web_player_html.dart';
 import '../player/web_stream_probe.dart';
 import '../widgets/chewie_video_player_view.dart';
 import '../widgets/native_video_player_view.dart';
+import '../widgets/supasoka_loader.dart';
 import '../widgets/web_embedded_player.dart';
 import '../utils/player_orientation.dart';
 
@@ -613,7 +614,7 @@ class _FullscreenVideoPageState extends State<FullscreenVideoPage> with WidgetsB
                 ),
               ),
               if (_loading)
-                const Center(child: CircularProgressIndicator()),
+                const Center(child: SupasokaLoader(size: 120)),
             ],
           ),
         );

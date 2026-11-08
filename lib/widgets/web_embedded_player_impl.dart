@@ -9,6 +9,7 @@ import 'package:web/web.dart' as web;
 import '../player/web_playback_config.dart';
 import '../player/web_player_html.dart';
 import '../player/web_stream_probe.dart';
+import 'supasoka_loader.dart';
 
 /// Clean fullscreen web player — adapts to any server URL / format change.
 class WebEmbeddedPlayer extends StatefulWidget {
@@ -231,7 +232,7 @@ class _WebEmbeddedPlayerState extends State<WebEmbeddedPlayer> {
     if (_viewType == null) {
       return const ColoredBox(
         color: Colors.black,
-        child: Center(child: CircularProgressIndicator(color: Colors.white54)),
+        child: Center(child: SupasokaLoader(size: 120)),
       );
     }
 

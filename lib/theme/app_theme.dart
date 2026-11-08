@@ -181,6 +181,10 @@ class AppNav extends ChangeNotifier {
 
   int get currentTab => _tab;
 
+  /// Bumped by [showAllChannels]; the Search tab resets its query/filter when it changes.
+  int _showAllTick = 0;
+  int get showAllTick => _showAllTick;
+
   /// Returns true if the tab actually changed (caller may refresh content).
   bool setTab(int index) {
     if (_tab == index) return false;
@@ -188,11 +192,19 @@ class AppNav extends ChangeNotifier {
     notifyListeners();
     return true;
   }
+
+  /// "Zote": jump to the Channels/Search tab with every channel listed (no query, no filter).
+  void showAllChannels() {
+    _showAllTick++;
+    _tab = AppTab.search;
+    notifyListeners();
+  }
 }
 
-/// Bottom navigation indices (Home · Unlock · Profile).
+/// Bottom navigation indices (Home · Search · Unlock · Profile).
 abstract final class AppTab {
   static const home = 0;
-  static const unlock = 1;
-  static const profile = 2;
+  static const search = 1;
+  static const unlock = 2;
+  static const profile = 3;
 }

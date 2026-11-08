@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
+import 'supasoka_loader.dart';
+
 /// Lightweight native [video_player] — MP4/HLS where platform supports it.
 class NativeVideoPlayerView extends StatefulWidget {
   const NativeVideoPlayerView({
@@ -74,7 +76,7 @@ class _NativeVideoPlayerViewState extends State<NativeVideoPlayerView> {
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      return const Center(child: CircularProgressIndicator());
+      return const Center(child: SupasokaLoader(size: 120));
     }
     if (_error != null || _controller == null) {
       return Center(

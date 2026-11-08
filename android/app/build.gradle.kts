@@ -16,7 +16,9 @@ if (keystorePropertiesFile.exists()) {
 
 android {
     namespace = "com.ayubu.supasoka"
-    compileSdk = flutter.compileSdkVersion
+    // Pinned explicitly (not flutter.*SdkVersion) so a Flutter downgrade/upgrade can never
+    // silently drop us below Google Play's target API requirement (API 36 from Aug 31, 2026).
+    compileSdk = maxOf(flutter.compileSdkVersion, 36)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -28,7 +30,7 @@ android {
     defaultConfig {
         applicationId = "com.ayubu.supasoka"
         minSdk = maxOf(flutter.minSdkVersion, 24)
-        targetSdk = flutter.targetSdkVersion
+        targetSdk = maxOf(flutter.targetSdkVersion, 36)
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }

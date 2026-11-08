@@ -120,7 +120,12 @@ class PlaybackResolveResult {
     required this.code,
     this.session,
     this.updatePayload,
+    this.transient = false,
   });
+
+  /// True when the lookup failed because of timeout / network / server overload —
+  /// the channel itself may be perfectly fine, so don't tell the viewer it has no link.
+  final bool transient;
 
   final PlaybackResolveCode code;
   final ApiPlaybackSession? session;
@@ -138,8 +143,8 @@ class PlaybackResolveResult {
   factory PlaybackResolveResult.premiumRequired() =>
       const PlaybackResolveResult._(code: PlaybackResolveCode.premiumRequired);
 
-  factory PlaybackResolveResult.unavailable() =>
-      const PlaybackResolveResult._(code: PlaybackResolveCode.unavailable);
+  factory PlaybackResolveResult.unavailable({bool transient = false}) =>
+      PlaybackResolveResult._(code: PlaybackResolveCode.unavailable, transient: transient);
 }
 
 Future<Map<String, String>> _versionHeaders() async {
@@ -210,7 +215,18 @@ void invalidatePlaybackCache([int? channelId]) {
   }
 }
 
+/// One slow or dropped request (cold server, weak mobile data) must not look like
+/// "no stream": retry once, with a longer wait, before giving up.
 Future<PlaybackResolveResult> _fetchChannelPlayback(int channelId) async {
+  final first = await _fetchChannelPlaybackOnce(channelId, const Duration(seconds: 8));
+  if (first.code == PlaybackResolveCode.unavailable && first.transient) {
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    return _fetchChannelPlaybackOnce(channelId, const Duration(seconds: 12));
+  }
+  return first;
+}
+
+Future<PlaybackResolveResult> _fetchChannelPlaybackOnce(int channelId, Duration timeout) async {
   final base = apiConfigUrl.trim();
   if (base.isEmpty) return PlaybackResolveResult.unavailable();
 
@@ -228,7 +244,7 @@ Future<PlaybackResolveResult> _fetchChannelPlayback(int channelId) async {
   try {
     final res = await http
         .get(uri, headers: await _versionHeaders())
-        .timeout(const Duration(seconds: 6));
+        .timeout(timeout);
 
     Map<String, dynamic>? j;
     try {
@@ -245,7 +261,10 @@ Future<PlaybackResolveResult> _fetchChannelPlayback(int channelId) async {
       return PlaybackResolveResult.premiumRequired();
     }
     if (res.statusCode != 200 || j == null || j['ok'] != true) {
-      return PlaybackResolveResult.unavailable();
+      final code = res.statusCode;
+      return PlaybackResolveResult.unavailable(
+        transient: code >= 500 || code == 429 || code == 408,
+      );
     }
 
     final streamUrl = firstStreamUrl([
@@ -267,7 +286,8 @@ Future<PlaybackResolveResult> _fetchChannelPlayback(int channelId) async {
       ),
     );
   } catch (_) {
-    return PlaybackResolveResult.unavailable();
+    // Timeout / socket error: the request never got an answer about the channel.
+    return PlaybackResolveResult.unavailable(transient: true);
   }
 }
 

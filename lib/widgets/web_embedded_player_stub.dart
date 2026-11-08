@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../player/web_playback_config.dart';
+import 'supasoka_loader.dart';
 
 /// Stub — real implementation is on Flutter Web only.
 class WebEmbeddedPlayer extends StatefulWidget {
@@ -36,7 +37,7 @@ class _WebEmbeddedPlayerStubState extends State<WebEmbeddedPlayer> {
     return const ColoredBox(
       color: Colors.black,
       child: Center(
-        child: CircularProgressIndicator(color: Colors.white54),
+        child: SupasokaLoader(size: 120),
       ),
     );
   }

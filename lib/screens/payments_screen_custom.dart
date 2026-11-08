@@ -25,6 +25,18 @@ import 'package:supasoka/services/user_id.dart';
 import 'package:supasoka/data/pay_plan.dart';
 import 'package:supasoka/theme/brand_palette.dart';
 import 'package:supasoka/widgets/audio_guide_card.dart';
+import 'package:supasoka/widgets/floating_audio_guide.dart';
+import 'package:supasoka/widgets/pay_ui.dart';
+import 'package:supasoka/widgets/supasoka_loader.dart';
+
+/// Re-fetch plans/content (and premium status) behind the splash loader.
+Future<void> _reloadWithLoader(BuildContext context) {
+  final store = context.read<ContentStore>();
+  return AppLoader.run(() async {
+    await store.refresh();
+    await SubscriptionStore.syncPremiumFromBackend();
+  });
+}
 
 const _accentCta = BrandPalette.accent;
 const _accentBlue = BrandPalette.accent;
@@ -88,9 +100,24 @@ class PaymentsScreen extends StatefulWidget {
 }
 
 class _PaymentsScreenState extends State<PaymentsScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   String? _selectedBundle;
   final _phoneCtrl = TextEditingController();
+  final _nameCtrl = TextEditingController();
+  final _nameFocus = FocusNode();
+  final _phoneFocus = FocusNode();
+  final _scroll = ScrollController();
+  final _planKey = GlobalKey();
+  final _nameKey = GlobalKey();
+  final _phoneKey = GlobalKey();
+  final _confirmKey = GlobalKey();
+  Timer? _autoScrollTimer;
+  bool _planOpen = false;
+  bool _editingPlan = false;
+  bool _nameDone = false;
+  bool _phoneDone = false;
+  double _submitProgress = 0;
+  String _pendingPhone = '';
   String? _userId;
   bool _submitting = false;
   bool _statusOpen = false;
@@ -117,17 +144,6 @@ class _PaymentsScreenState extends State<PaymentsScreen>
   bool _waitExpiryHandling = false;
   String _submitStatus = '';
   Timer? _submitStageTimer;
-
-  AnimationController get _entryCtrlSafe {
-    final existing = _entryCtrl;
-    if (existing != null) return existing;
-    final created = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 850),
-    )..forward();
-    _entryCtrl = created;
-    return created;
-  }
 
   List<_Bundle> _bundlesFromStore(List<PayPlan> plans) {
     final source = widget.desktopLayout ? BigScreenPaymentPricing.applyAll(plans) : plans;
@@ -179,7 +195,14 @@ class _PaymentsScreenState extends State<PaymentsScreen>
       vsync: this,
       duration: const Duration(milliseconds: 850),
     )..forward();
+    WidgetsBinding.instance.addObserver(this);
     _load();
+  }
+
+  @override
+  void didChangeMetrics() {
+    // Keyboard opened / closed: bring the active step back into view.
+    if (!widget.desktopLayout) _scheduleAutoScroll(320);
   }
 
   Future<void> _load() async {
@@ -196,6 +219,10 @@ class _PaymentsScreenState extends State<PaymentsScreen>
     }
 
     final prefs = await SharedPreferences.getInstance();
+    final savedName = (await UserIdentity.getDisplayName()) ?? prefs.getString('payerName')?.trim();
+    if (savedName != null && savedName.isNotEmpty && _nameCtrl.text.isEmpty && mounted) {
+      _nameCtrl.text = savedName;
+    }
     final pending = prefs.getString('pendingPaymentOrderId')?.trim();
     if (pending == null || pending.isEmpty) return;
 
@@ -323,9 +350,15 @@ class _PaymentsScreenState extends State<PaymentsScreen>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _autoScrollTimer?.cancel();
     _submitStageTimer?.cancel();
     _stopPaymentTimersOnly(notify: false);
     _phoneCtrl.dispose();
+    _nameCtrl.dispose();
+    _nameFocus.dispose();
+    _phoneFocus.dispose();
+    _scroll.dispose();
     _entryCtrl?.dispose();
     super.dispose();
   }
@@ -390,7 +423,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
   }
 
   Future<void> _adaptivePaymentPollLoop(String orderId, int gen) async {
-    const warmDelaysMs = <int>[3000, 2500, 3500, 4000];
+    const warmDelaysMs = <int>[1500, 2000, 2500, 3500];
     var warmIdx = 0;
     var confirmProbeTick = 0;
     final deadline = DateTime.now().add(Duration(seconds: _kPaymentWaitSeconds));
@@ -624,6 +657,22 @@ class _PaymentsScreenState extends State<PaymentsScreen>
     });
   }
 
+  /// No PIN arrived: end this session quietly and send a brand-new request (forceNew).
+  Future<void> _resendPinRequest() async {
+    if (_submitting || _paymentCompletionInProgress) return;
+    _retryAfterEndedSession = true;
+    _stopPaymentTimersOnly();
+    await _clearPendingOrderPrefs();
+    if (!mounted) return;
+    setState(() {
+      _paymentUiPhase = _PaymentUiPhase.none;
+      _pollingOrderId = null;
+      _notFoundStreak = 0;
+      _waitingSeconds = _kPaymentWaitSeconds;
+    });
+    await _send();
+  }
+
   void _resetPaymentFlowFromStepOne() {
     _paymentCompletionInProgress = false;
     _waitExpiryHandling = false;
@@ -636,7 +685,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
       _notFoundStreak = 0;
       _waitingSeconds = _kPaymentWaitSeconds;
       _sessionEndDetail = null;
-      _selectedBundle = null;
+      if (widget.desktopLayout) _selectedBundle = null;
       _pendingBundleLabel = null;
     });
   }
@@ -936,20 +985,14 @@ class _PaymentsScreenState extends State<PaymentsScreen>
     _submitStageTimer?.cancel();
     setState(() {
       _submitting = true;
-      _submitStatus = 'Inatuma ombi la PIN kwenye simu yako…';
+      _submitProgress = 0;
+      _submitStatus = 'Inatuma ombi kwenye simu yako...';
     });
-    var step = 0;
-    _submitStageTimer = Timer.periodic(const Duration(milliseconds: 2200), (_) {
+    // Fills quickly at first, then eases towards 90%. It jumps to 100% the moment
+    // the server confirms the request was sent.
+    _submitStageTimer = Timer.periodic(const Duration(milliseconds: 70), (_) {
       if (!mounted || !_submitting) return;
-      step++;
-      setState(() {
-        _submitStatus = switch (step % 4) {
-          0 => 'Inatuma ombi la PIN kwenye simu yako…',
-          1 => 'Inasubiri huduma ya malipo ikuthibitishie…',
-          2 => 'Watu wengi wakiwa wanalipa, PIN bado inakuja. Usifunge.',
-          _ => 'Angalia simu — dirisha la PIN linaweza kuonekana sasa.',
-        };
-      });
+      setState(() => _submitProgress += (0.92 - _submitProgress) * 0.1);
     });
   }
 
@@ -959,6 +1002,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
     if (mounted) {
       setState(() {
         _submitting = false;
+        _submitProgress = 0;
         _submitStatus = '';
       });
     }
@@ -982,6 +1026,11 @@ class _PaymentsScreenState extends State<PaymentsScreen>
     if (_selectedBundle == null) {
       if (mounted) setState(() => _submitting = false);
       _showStatus('Chagua bundle', 'Tafadhali chagua bundle unayotaka kulipa.', _PayDialogTone.error);
+      return;
+    }
+    if (_payerName.length < _kNameMin) {
+      if (mounted) setState(() => _submitting = false);
+      _showStatus('Jina lako', 'Tafadhali andika jina lako kwanza.', _PayDialogTone.error);
       return;
     }
     final clean = _cleanPhone;
@@ -1023,11 +1072,13 @@ class _PaymentsScreenState extends State<PaymentsScreen>
     }
     final plan = bundle;
 
-    await _prepareForNewPaymentAttempt();
+    // Show the progress bar right away; stale-order cleanup runs alongside the
+    // account check instead of before it.
     _beginSubmitProgress();
+    final prepareFuture = _prepareForNewPaymentAttempt();
     try {
       if (_userId == null || _userId!.isEmpty) {
-        setState(() => _submitStatus = 'Inaandaa akaunti yako…');
+        setState(() => _submitStatus = 'Inaandaa akaunti yako...');
         _userId = await getOrCreateUserId();
         if (_userId == null || _userId!.isEmpty) {
           _showStatus(
@@ -1039,31 +1090,23 @@ class _PaymentsScreenState extends State<PaymentsScreen>
         }
       }
 
-      setState(() => _submitStatus = 'Inathibitisha nambari ya simu…');
-      final reg = await UserIdentity.registerWithBackend(phone: clean);
-      _userId = reg.publicId;
-      if (reg.premiumUntilMs != null &&
-          reg.premiumUntilMs! > DateTime.now().millisecondsSinceEpoch) {
-        await SubscriptionStore.setPremiumUntilMs(reg.premiumUntilMs!);
-        await SubscriptionStore.syncPremiumFromBackend(force: true);
-        await SubscriptionStore.refreshNotifierFromPrefs();
-        if (mounted) {
-          _showStatus(
-            'Tayari una premium',
-            'Akaunti yako ya awali imepatikana. Unaweza kutazama bila kulipa tena.',
-            _PayDialogTone.success,
-          );
-        }
-        return;
-      }
-
-      setState(() => _submitStatus = 'Inatumia ombi la malipo…');
+      // The PIN request goes out immediately. Account registration and stale-order
+      // cleanup run alongside it (the server already maps the phone to the right
+      // account when it starts the payment), so nothing waits in front of the send.
+      setState(() => _submitStatus = 'Inatuma ombi kwenye $clean...');
+      unawaited(
+        UserIdentity.registerWithBackend(phone: clean, name: _payerName).then((reg) {
+          if (mounted) _userId = reg.publicId;
+        }),
+      );
       final result = await paymentsApi.startPayment(
         externalId: _userId!,
         bundle: plan.id,
         amount: plan.value,
         phone: clean,
         email: '$_userId@supasoka.app',
+        // The gateway gets the stable account id as the buyer name (what always delivered the PIN).
+        // The name the viewer typed is kept on their account (register-user), not sent to the gateway.
         name: _userId!,
         forceNew: _retryAfterEndedSession,
         onAttempt: (attempt, maxAttempts) {
@@ -1077,6 +1120,17 @@ class _PaymentsScreenState extends State<PaymentsScreen>
 
       if (orderId.isNotEmpty) {
         _retryAfterEndedSession = false;
+        // Show 100% the instant the server accepts; storage work follows quietly.
+        if (mounted) {
+          _submitStageTimer?.cancel();
+          setState(() {
+            _submitProgress = 1;
+            _pendingPhone = clean;
+            _submitStatus = 'Ombi limetumwa! Weka namba ya siri katika namba $clean.';
+          });
+        }
+        // Old-order cleanup must finish before the new order is written to prefs.
+        await prepareFuture;
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString('pendingPaymentOrderId', orderId);
         await prefs.setString('pendingPaymentPlanId', plan.id);
@@ -1088,9 +1142,11 @@ class _PaymentsScreenState extends State<PaymentsScreen>
         if (!mounted) return;
         _submitStageTimer?.cancel();
         setState(() {
-          _submitStatus = 'Ombi limetumwa! Angalia simu yako…';
+          _submitProgress = 1;
+          _pendingPhone = clean;
+          _submitStatus = 'Ombi limetumwa! Weka namba ya siri katika namba $clean.';
         });
-        await Future<void>.delayed(const Duration(milliseconds: 900));
+        await Future<void>.delayed(const Duration(milliseconds: 450));
         if (!mounted) return;
         setState(() {
           _pollingOrderId = orderId;
@@ -1122,8 +1178,6 @@ class _PaymentsScreenState extends State<PaymentsScreen>
 
   @override
   Widget build(BuildContext context) {
-    final safeBottom = MediaQuery.paddingOf(context).bottom;
-    final bottom = 28 + safeBottom + widget.bottomPadding;
     final ac = widget.accentColor;
     final content = context.watch<ContentStore>();
     final bundles = _bundlesFromStore(content.malipoPayPlans);
@@ -1133,6 +1187,9 @@ class _PaymentsScreenState extends State<PaymentsScreen>
         setState(() => _selectedBundle = null);
       });
     }
+
+    if (!widget.desktopLayout) return _buildMobile(content, bundles);
+
     final showPayCta =
         _phoneOk && TanzaniaPhone.supportsPushUssd(_phoneCtrl.text) && _selectedBundle != null;
     final payEnabled = showPayCta && !_submitting;
@@ -1141,37 +1198,486 @@ class _PaymentsScreenState extends State<PaymentsScreen>
       color: _scaffold,
       child: Stack(
         children: [
-          Positioned.fill(
-            child: widget.desktopLayout
-                ? _DesktopPayAmbient(accent: ac)
-                : _PayAmbientLayer(accent: ac),
-          ),
+          Positioned.fill(child: _DesktopPayAmbient(accent: ac)),
           SafeArea(
             top: true,
             bottom: false,
-            child: widget.desktopLayout
-                ? _buildDesktopBody(
-                    ac: ac,
-                    content: content,
-                    bundles: bundles,
-                    showPayCta: showPayCta,
-                    payEnabled: payEnabled,
-                  )
-                : RefreshIndicator(
-                    color: _accentCta,
-                    onRefresh: () => context.read<ContentStore>().refresh(),
+            child: _buildDesktopBody(
+              ac: ac,
+              content: content,
+              bundles: bundles,
+              showPayCta: showPayCta,
+              payEnabled: payEnabled,
+            ),
+          ),
+          ..._buildPaymentOverlays(),
+        ],
+      ),
+    );
+  }
+
+  // ---- Guided checkout (phone) ---------------------------------------------
+  //
+  // One step at a time: plan -> name -> phone -> confirm -> pay. Finished steps
+  // collapse into slim rows so everything stays on screen, and the view scrolls
+  // itself to whatever step is active (keyboard aware).
+
+  static const int _kNameMin = 2;
+  static const double _kGuideGap = 170;
+
+  String get _payerName => _nameCtrl.text.trim().replaceAll(RegExp(r'\s+'), ' ');
+  bool get _nameOk => _payerName.length >= _kNameMin;
+
+  /// 0 plan, 1 name, 2 phone, 3 confirm.
+  int _stageFor(bool hasPlan) {
+    if (_editingPlan || !hasPlan) return 0;
+    if (!_nameDone || !_nameOk) return 1;
+    if (!_phoneDone || !_phoneOk) return 2;
+    return 3;
+  }
+
+  void _scheduleAutoScroll([int ms = 460]) {
+    _autoScrollTimer?.cancel();
+    _autoScrollTimer = Timer(Duration(milliseconds: ms), () {
+      if (!mounted || !_scroll.hasClients) return;
+      final hasPlan = _selectedBundle != null;
+      final key = switch (_stageFor(hasPlan)) {
+        0 => _planKey,
+        1 => _nameKey,
+        2 => _phoneKey,
+        _ => _confirmKey,
+      };
+      final ctx = key.currentContext;
+      if (ctx == null) return;
+      // Smallest move that puts the whole active step in view (above the keyboard).
+      Scrollable.ensureVisible(
+        ctx,
+        duration: const Duration(milliseconds: 520),
+        curve: Curves.easeInOutCubic,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      );
+    });
+  }
+
+  void _focusLater(FocusNode node, [int ms = 420]) {
+    Future<void>.delayed(Duration(milliseconds: ms), () {
+      if (mounted) node.requestFocus();
+    });
+  }
+
+  void _pickPlan(String id) {
+    setState(() {
+      _selectedBundle = id;
+      _planOpen = false;
+      _editingPlan = false;
+    });
+    if (!_nameDone || !_nameOk) {
+      _focusLater(_nameFocus);
+    } else {
+      FocusManager.instance.primaryFocus?.unfocus();
+    }
+    _scheduleAutoScroll();
+  }
+
+  void _confirmName() {
+    if (!_nameOk) return;
+    setState(() => _nameDone = true);
+    unawaited(SharedPreferences.getInstance().then((p) => p.setString('payerName', _payerName)));
+    unawaited(UserIdentity.saveDisplayName(_payerName));
+    if (!_phoneDone || !_phoneOk) {
+      _focusLater(_phoneFocus);
+    } else {
+      FocusManager.instance.primaryFocus?.unfocus();
+    }
+    _scheduleAutoScroll();
+  }
+
+  void _onPhoneChanged(String value) {
+    final normalized = TanzaniaPhone.normalize(value);
+    if (normalized != null && normalized != value) {
+      _phoneCtrl.value = TextEditingValue(
+        text: normalized,
+        selection: TextSelection.collapsed(offset: normalized.length),
+      );
+    }
+    final ok = _phoneOk;
+    setState(() => _phoneDone = ok);
+    if (ok) FocusManager.instance.primaryFocus?.unfocus();
+    _scheduleAutoScroll();
+  }
+
+  void _continueWithPhone() {
+    if (!_phoneOk) return;
+    setState(() => _phoneDone = true);
+    FocusManager.instance.primaryFocus?.unfocus();
+    _scheduleAutoScroll();
+  }
+
+  Widget _buildMobile(ContentStore content, List<_Bundle> bundles) {
+    _Bundle? selected;
+    for (final b in bundles) {
+      if (b.id == _selectedBundle) selected = b;
+    }
+    final stage = _stageFor(selected != null);
+    final phone = _phoneCtrl.text;
+    final phoneOk = _phoneOk;
+    final wallet = phoneOk ? TanzaniaPhone.walletLabel(phone) : null;
+    final priceText = selected == null ? '' : 'TSh ${formatTsh(selected.value)}';
+
+    final plans = [
+      for (final b in bundles)
+        PayPlanOption(
+          id: b.id,
+          title: b.name,
+          subtitle: b.duration == b.name ? '' : b.duration,
+          amount: b.value,
+          badge: b.badge.trim().isNotEmpty ? b.badge : (b.popular ? 'Maarufu' : ''),
+          tint: b.accent1,
+        ),
+    ];
+
+    final String phoneHelper;
+    final PayHelperTone phoneTone;
+    if (phone.isEmpty) {
+      phoneHelper = TanzaniaPhone.networksHint();
+      phoneTone = PayHelperTone.neutral;
+    } else if (!phoneOk) {
+      phoneHelper = 'Andika namba kamili ya tarakimu 10, ukianza na 0.';
+      phoneTone = PayHelperTone.neutral;
+    } else {
+      phoneHelper = wallet == null
+          ? 'Ombi la PIN litatumwa kwenye namba hii.'
+          : 'Ombi la PIN litatumwa kwa $wallet.';
+      phoneTone = PayHelperTone.good;
+    }
+
+    final body = <Widget>[];
+
+    if (stage <= 2) {
+      body.add(
+        PayAppear(
+          key: const ValueKey('plan-title'),
+          // Right gap keeps the title clear of the floating voice-guide button.
+          child: Padding(
+            padding: const EdgeInsets.only(right: _kGuideGap),
+            child: PayScreenTitle(
+              'Chagua kifurushi',
+              fontSize: stage == 0 ? 28 : 22,
+              subtitle: stage == 0 ? 'Gusa kisanduku hapa chini kuchagua kifurushi chako.' : null,
+            ),
+          ),
+        ),
+      );
+      body.add(const SizedBox(height: 14));
+      body.add(
+        KeyedSubtree(
+          key: _planKey,
+          child: bundles.isEmpty
+              ? PayEmptyPlans(
+                  refreshing: content.refreshing,
+                  onRefresh: () => _reloadWithLoader(context),
+                )
+              : PayPlanSelect(
+                  plans: plans,
+                  selectedId: selected?.id,
+                  expanded: _planOpen,
+                  onToggle: () {
+                    setState(() => _planOpen = !_planOpen);
+                    _scheduleAutoScroll();
+                  },
+                  onSelect: _pickPlan,
+                ),
+        ),
+      );
+    }
+
+    if (stage == 1) {
+      body.add(const SizedBox(height: 18));
+      body.add(
+        KeyedSubtree(
+          key: _nameKey,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const PayAppear(
+                child: PayBubble(
+                  child: PayBubbleText([TextSpan(text: 'Tuandikie jina lako hapa chini')]),
+                ),
+              ),
+              const SizedBox(height: 12),
+              PayAppear(
+                delay: const Duration(milliseconds: 160),
+                child: PayInputField(
+                  controller: _nameCtrl,
+                  focusNode: _nameFocus,
+                  hint: 'Andika jina lako',
+                  icon: Icons.person_rounded,
+                  textCapitalization: TextCapitalization.words,
+                  textInputAction: TextInputAction.next,
+                  inputFormatters: [LengthLimitingTextInputFormatter(30)],
+                  valid: _nameOk,
+                  onChanged: (_) => setState(() {}),
+                  onSubmitted: (_) => _confirmName(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              PayAppear(
+                delay: const Duration(milliseconds: 260),
+                child: PayPrimaryButton(
+                  label: 'Endelea',
+                  icon: Icons.arrow_forward_rounded,
+                  height: 54,
+                  onPressed: _nameOk ? _confirmName : null,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (stage == 2) {
+      body.add(const SizedBox(height: 10));
+      body.add(
+        PayAppear(
+          key: const ValueKey('name-done'),
+          child: PayDoneRow(
+            label: 'Jina',
+            value: _payerName,
+            onChange: () {
+              setState(() => _nameDone = false);
+              _focusLater(_nameFocus);
+              _scheduleAutoScroll();
+            },
+          ),
+        ),
+      );
+      body.add(const SizedBox(height: 18));
+      body.add(
+        KeyedSubtree(
+          key: _phoneKey,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              PayAppear(
+                child: PayBubble(
+                  child: PayBubbleText([
+                    const TextSpan(text: 'Mpendwa '),
+                    TextSpan(
+                      text: _payerName,
+                      style: const TextStyle(fontWeight: FontWeight.w900, color: BrandPalette.orange),
+                    ),
+                    const TextSpan(
+                      text: ', tuandikie namba utakayotumia kufanya malipo katika kisanduku '
+                          'hapa chini. Hakikisha namba unayoiandika ina pesa ya kifurushi '
+                          'ulichokichagua ',
+                    ),
+                    TextSpan(
+                      text: '($priceText)',
+                      style: const TextStyle(fontWeight: FontWeight.w900),
+                    ),
+                    const TextSpan(text: '.'),
+                  ]),
+                ),
+              ),
+              const SizedBox(height: 12),
+              PayAppear(
+                delay: const Duration(milliseconds: 160),
+                child: PayInputField(
+                  controller: _phoneCtrl,
+                  focusNode: _phoneFocus,
+                  hint: '0xxxxxxxxx',
+                  icon: Icons.phone_iphone_rounded,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(13),
+                  ],
+                  fontSize: 22,
+                  letterSpacing: 1.2,
+                  valid: phoneOk,
+                  trailingLabel: wallet,
+                  helper: phoneHelper,
+                  helperTone: phoneTone,
+                  onChanged: _onPhoneChanged,
+                  onSubmitted: (_) => _continueWithPhone(),
+                ),
+              ),
+              if (phoneOk) ...[
+                const SizedBox(height: 12),
+                PayAppear(
+                  child: PayPrimaryButton(
+                    label: 'Endelea',
+                    icon: Icons.arrow_forward_rounded,
+                    height: 54,
+                    onPressed: _continueWithPhone,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (stage == 3 && selected != null) {
+      final pick = selected;
+      body.add(
+        KeyedSubtree(
+          key: _confirmKey,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const PayAppear(
+                child: Padding(
+                  padding: EdgeInsets.only(right: _kGuideGap),
+                  child: PayScreenTitle(
+                    'Hakiki taarifa zako',
+                    fontSize: 26,
+                    subtitle: 'Angalia kila kitu kabla ya kulipia.',
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              PayConfirmList(
+                key: ValueKey('${pick.id}|$_payerName|$phone'),
+                items: [
+                  PayConfirmItem(
+                    label: 'Umechagua kifurushi',
+                    value: pick.name,
+                    sub: [if (pick.duration != pick.name) pick.duration, priceText].join('  -  '),
+                    onChange: () {
+                      setState(() {
+                        _editingPlan = true;
+                        _planOpen = true;
+                      });
+                      _scheduleAutoScroll();
+                    },
+                  ),
+                  PayConfirmItem(
+                    label: 'Jina lako',
+                    value: _payerName,
+                    onChange: () {
+                      setState(() => _nameDone = false);
+                      _focusLater(_nameFocus);
+                      _scheduleAutoScroll();
+                    },
+                  ),
+                  PayConfirmItem(
+                    label: 'Utalipia kupitia namba',
+                    value: phone,
+                    sub: wallet ?? '',
+                    onChange: () {
+                      setState(() => _phoneDone = false);
+                      _focusLater(_phoneFocus);
+                      _scheduleAutoScroll();
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              PayAppear(
+                delay: const Duration(milliseconds: 1400),
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(16),
+                    color: kPayWarn.withValues(alpha: 0.1),
+                    border: Border.all(color: kPayWarn.withValues(alpha: 0.4)),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(Icons.account_balance_wallet_rounded, size: 20, color: kPayWarn),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Hakikisha namba $phone ina pesa ya $priceText kisha bonyeza '
+                          '"Lipia sasa". Ombi litatumwa papo hapo.',
+                          style: const TextStyle(
+                            fontSize: 13.5,
+                            height: 1.4,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Material(
+      color: _scaffold,
+      child: Stack(
+        children: [
+          const Positioned.fill(child: PayBackdrop()),
+          SafeArea(
+            top: true,
+            bottom: false,
+            child: Column(
+              children: [
+                Expanded(
+                  child: RefreshIndicator.noSpinner(
+                    onRefresh: () => _reloadWithLoader(context),
                     child: SingleChildScrollView(
+                      controller: _scroll,
                       physics: const AlwaysScrollableScrollPhysics(),
-                      padding: EdgeInsets.fromLTRB(22, 8, 22, bottom),
-                      child: _buildMobileCheckoutColumn(
-                        ac: ac,
-                        content: content,
-                        bundles: bundles,
-                        showPayCta: showPayCta,
-                        payEnabled: payEnabled,
+                      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                      padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          AnimatedSize(
+                            duration: const Duration(milliseconds: 360),
+                            curve: Curves.easeOutCubic,
+                            alignment: Alignment.topCenter,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: body,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
+                ),
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 320),
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment.bottomCenter,
+                  child: stage == 3 && selected != null
+                      ? PayAppear(
+                          key: const ValueKey('pay-bar'),
+                          delay: const Duration(milliseconds: 900),
+                          child: PayBottomBar(
+                            buttonLabel: _submitting ? 'Inatuma...' : 'Lipia sasa',
+                            onPressed: _submitting ? null : _send,
+                            submitting: _submitting,
+                            summaryTitle: 'Jumla ya kulipa',
+                            summaryAmount: selected.value,
+                            bottomPadding: widget.bottomPadding,
+                          ),
+                        )
+                      : const SizedBox(width: double.infinity),
+                ),
+              ],
+            ),
+          ),
+          // Voice guide: plays only when tapped, floats at the top right.
+          Positioned(
+            top: MediaQuery.paddingOf(context).top + 10,
+            right: 16,
+            child: FloatingAudioGuide(
+              assetPath: 'audio/fungua_zote_guide.mp3',
+              title: 'Jinsi Ya Kulipia',
+              active: widget.autoPlayGuide,
+            ),
           ),
           ..._buildPaymentOverlays(),
         ],
@@ -1181,94 +1687,65 @@ class _PaymentsScreenState extends State<PaymentsScreen>
 
   List<Widget> _buildPaymentOverlays() {
     return [
-          if (_submitting && _submitStatus.isNotEmpty)
-            Positioned.fill(
-              child: _PaymentProcessingOverlay(status: _submitStatus),
-            ),
-          if (_paymentUiPhase == _PaymentUiPhase.instruction && _pollingOrderId != null)
-            Positioned.fill(
-              child: _PaymentInstructionModal(
-                bundleLabel: _pendingBundleLabel,
-                onContinue: _onInstructionContinue,
-              ),
-            ),
-          if (_paymentUiPhase == _PaymentUiPhase.waiting && _pollingOrderId != null)
-            Positioned.fill(
-              child: _PaymentWaitingModal(
-                remainingSeconds: _waitingSeconds.clamp(0, _kPaymentWaitSeconds),
-                maxWaitSeconds: _kPaymentWaitSeconds,
-              ),
-            ),
-          if (_paymentUiPhase == _PaymentUiPhase.timedOut || _paymentUiPhase == _PaymentUiPhase.failed)
-            Positioned.fill(
-              child: _PaymentSessionEndedModal(
-                failed: _paymentUiPhase == _PaymentUiPhase.failed,
-                detail: _sessionEndDetail,
-                onStartOver: _resetPaymentFlowFromStepOne,
-              ),
-            ),
-          if (_statusOpen)
-            Positioned.fill(
-              child: Container(
-                color: Colors.black54,
-                child: Center(
-                  child: Material(
-                    color: const Color(0xFF0F172A),
-                    borderRadius: BorderRadius.circular(20),
-                    child: Container(
-                      constraints: BoxConstraints(maxWidth: widget.desktopLayout ? 440 : 340),
-                      padding: const EdgeInsets.fromLTRB(24, 26, 24, 20),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            switch (_statusTone) {
-                              _PayDialogTone.success => Icons.check_circle_rounded,
-                              _PayDialogTone.error => Icons.error_outline_rounded,
-                              _PayDialogTone.info => Icons.info_outline_rounded,
-                            },
-                            size: 44,
-                            color: switch (_statusTone) {
-                              _PayDialogTone.success => const Color(0xFF4ADE80),
-                              _PayDialogTone.error => const Color(0xFFF87171),
-                              _PayDialogTone.info => _accentBlue,
-                            },
-                          ),
-                          const SizedBox(height: 14),
-                          Text(
-                            _statusTitle,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              fontSize: 22,
-                              fontWeight: FontWeight.w800,
-                              color: Colors.white,
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            _statusMsg,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 14.5,
-                              height: 1.45,
-                              color: Colors.white.withValues(alpha: 0.78),
-                            ),
-                          ),
-                          const SizedBox(height: 20),
-                          SizedBox(
-                            width: double.infinity,
-                            child: FilledButton(
-                              onPressed: () => setState(() => _statusOpen = false),
-                              child: const Text('Sawa'),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
+      if (_submitting && _submitStatus.isNotEmpty)
+        Positioned.fill(child: _PaymentProcessingOverlay(status: _submitStatus, progress: _submitProgress)),
+      if (_paymentUiPhase == _PaymentUiPhase.instruction && _pollingOrderId != null)
+        Positioned.fill(
+          child: _PaymentInstructionModal(
+            bundleLabel: _pendingBundleLabel,
+            onContinue: _onInstructionContinue,
+          ),
+        ),
+      if (_paymentUiPhase == _PaymentUiPhase.waiting && _pollingOrderId != null)
+        Positioned.fill(
+          child: _PaymentWaitingModal(
+            remainingSeconds: _waitingSeconds.clamp(0, _kPaymentWaitSeconds),
+            maxWaitSeconds: _kPaymentWaitSeconds,
+            phone: _pendingPhone,
+            onResend: _resendPinRequest,
+          ),
+        ),
+      if (_paymentUiPhase == _PaymentUiPhase.timedOut || _paymentUiPhase == _PaymentUiPhase.failed)
+        Positioned.fill(
+          child: _PaymentSessionEndedModal(
+            failed: _paymentUiPhase == _PaymentUiPhase.failed,
+            detail: _sessionEndDetail,
+            onStartOver: _resetPaymentFlowFromStepOne,
+          ),
+        ),
+      if (_statusOpen)
+        Positioned.fill(
+          child: PayOverlay(
+            maxWidth: widget.desktopLayout ? 440 : 380,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                PayDialogIcon(
+                  icon: switch (_statusTone) {
+                    _PayDialogTone.success => Icons.check_rounded,
+                    _PayDialogTone.error => Icons.priority_high_rounded,
+                    _PayDialogTone.info => Icons.info_outline_rounded,
+                  },
+                  color: switch (_statusTone) {
+                    _PayDialogTone.success => kPayGood,
+                    _PayDialogTone.error => kPayBad,
+                    _PayDialogTone.info => BrandPalette.orange,
+                  },
                 ),
-              ),
+                const SizedBox(height: 18),
+                PayDialogTitle(_statusTitle),
+                const SizedBox(height: 10),
+                PayDialogBody(_statusMsg),
+                const SizedBox(height: 22),
+                PayPrimaryButton(
+                  label: _statusTone == _PayDialogTone.success ? 'Endelea' : 'Sawa',
+                  height: 54,
+                  onPressed: () => setState(() => _statusOpen = false),
+                ),
+              ],
             ),
+          ),
+        ),
     ];
   }
 
@@ -1315,7 +1792,7 @@ class _PaymentsScreenState extends State<PaymentsScreen>
                 },
                 onSelectBundle: (id) => setState(() => _selectedBundle = id),
                 onPay: payEnabled ? _send : null,
-                onRefreshPlans: () => context.read<ContentStore>().refresh(),
+                onRefreshPlans: () => _reloadWithLoader(context),
               );
 
               if (!wide) {
@@ -1365,358 +1842,8 @@ class _PaymentsScreenState extends State<PaymentsScreen>
     );
   }
 
-  Widget _buildMobileCheckoutColumn({
-    required Color ac,
-    required ContentStore content,
-    required List<_Bundle> bundles,
-    required bool showPayCta,
-    required bool payEnabled,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _Reveal(
-          controller: _entryCtrlSafe,
-          delay: 0.00,
-          child: AudioGuideCard(
-            assetPath: 'audio/fungua_zote_guide.mp3',
-            title: 'Jinsi ya kufungua channel zote',
-            subtitle: 'Mwongozo mfupi wa hatua zote',
-            autoPlay: widget.autoPlayGuide,
-          ),
-        ),
-        const SizedBox(height: 18),
-        _Reveal(
-          controller: _entryCtrlSafe,
-          delay: 0.04,
-          child: _PayPremiumHero(accent: ac),
-        ),
-        const SizedBox(height: 26),
-        _Reveal(
-          controller: _entryCtrlSafe,
-          delay: 0.16,
-          child: _PayGlassPanel(child: _buildPhoneStep(ac)),
-        ),
-        if (_phoneOk) ...[
-          const SizedBox(height: 18),
-          _Reveal(
-            controller: _entryCtrlSafe,
-            delay: 0.26,
-            child: _PayGlassPanel(
-              child: _buildPlansStep(ac: ac, content: content, bundles: bundles),
-            ),
-          ),
-        ],
-        _buildAnimatedPayCta(showPayCta: showPayCta, payEnabled: payEnabled),
-      ],
-    );
-  }
-
-  Widget _buildPhoneStep(Color ac) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _PayStepTitle(number: '01', title: 'Nambari ya simu', accent: ac),
-        const SizedBox(height: 6),
-        const Text(
-          'Andika namba ya simu ukianza na 0.',
-          style: TextStyle(
-            fontSize: 13.5,
-            height: 1.45,
-            color: _payMuted,
-            fontWeight: FontWeight.w500,
-          ),
-        ),
-        const SizedBox(height: 18),
-        _buildPhoneField(ac),
-        const SizedBox(height: 10),
-        _buildWalletHint(),
-      ],
-    );
-  }
-
-  Widget _buildPlansStep({
-    required Color ac,
-    required ContentStore content,
-    required List<_Bundle> bundles,
-    bool horizontal = false,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _PayStepTitle(number: '02', title: 'Chagua muda', accent: ac),
-        const SizedBox(height: 16),
-        if (bundles.isEmpty)
-          _MalipoPlansEmptyPanel(
-            accent: ac,
-            refreshing: content.refreshing,
-            onRefresh: () => context.read<ContentStore>().refresh(),
-          )
-        else if (horizontal)
-          LayoutBuilder(
-            builder: (context, c) {
-              final cols = bundles.length.clamp(1, 3);
-              final gap = 12.0;
-              final itemW = (c.maxWidth - gap * (cols - 1)) / cols;
-              return Wrap(
-                spacing: gap,
-                runSpacing: gap,
-                children: [
-                  for (final b in bundles)
-                    SizedBox(
-                      width: itemW,
-                      child: _DesktopPlanCard(
-                        bundle: b,
-                        accent: ac,
-                        selected: _selectedBundle == b.id,
-                        onTap: () => setState(() => _selectedBundle = b.id),
-                      ),
-                    ),
-                ],
-              );
-            },
-          )
-        else
-          ...bundles.map(
-            (b) => Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: _PriceOptionTile(
-                bundle: b,
-                accent: ac,
-                selected: _selectedBundle == b.id,
-                onTap: () => setState(() => _selectedBundle = b.id),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-
-  Widget _buildPhoneField(Color ac) {
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOutCubic,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(18),
-        color: _paySurface,
-        border: Border.all(
-          color: _phoneOk ? _accentCta.withValues(alpha: 0.55) : _payLine,
-          width: _phoneOk ? 1.5 : 1,
-        ),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: TextField(
-              controller: _phoneCtrl,
-              keyboardType: TextInputType.number,
-              inputFormatters: [
-                FilteringTextInputFormatter.digitsOnly,
-                LengthLimitingTextInputFormatter(13),
-              ],
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: widget.desktopLayout ? 22 : 18,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.8,
-              ),
-              decoration: InputDecoration(
-                border: InputBorder.none,
-                hintText: '0712345678',
-                hintStyle: TextStyle(
-                  color: _payMuted.withValues(alpha: 0.65),
-                  fontWeight: FontWeight.w500,
-                ),
-                counterText: '',
-                contentPadding: EdgeInsets.fromLTRB(20, widget.desktopLayout ? 22 : 20, 12, widget.desktopLayout ? 22 : 20),
-                prefixIcon: Padding(
-                  padding: const EdgeInsets.only(left: 4),
-                  child: Icon(
-                    Icons.phone_iphone_rounded,
-                    color: _phoneOk ? _accentCta : _payMuted,
-                    size: widget.desktopLayout ? 26 : 22,
-                  ),
-                ),
-              ),
-              onChanged: (value) {
-                final normalized = TanzaniaPhone.normalize(value);
-                if (normalized != null && normalized != value) {
-                  _phoneCtrl.value = TextEditingValue(
-                    text: normalized,
-                    selection: TextSelection.collapsed(offset: normalized.length),
-                  );
-                }
-                setState(() {
-                  if (!_phoneOk) _selectedBundle = null;
-                });
-              },
-            ),
-          ),
-          if (_phoneOk)
-            Padding(
-              padding: const EdgeInsets.only(right: 16),
-              child: Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: _accentCta.withValues(alpha: 0.15),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(Icons.check_rounded, color: _accentCta, size: 20),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildWalletHint() {
-    if (!_phoneOk) {
-      return Text(
-        TanzaniaPhone.networksHint(),
-        style: TextStyle(
-          fontSize: 12,
-          height: 1.35,
-          color: _payMuted.withValues(alpha: 0.95),
-          fontWeight: FontWeight.w500,
-        ),
-      );
-    }
-
-    return Builder(
-      builder: (_) {
-        final wallet = TanzaniaPhone.walletLabel(_phoneCtrl.text);
-        final supported = TanzaniaPhone.supportsPushUssd(_phoneCtrl.text);
-        if (wallet == null) return const SizedBox.shrink();
-
-        return Text(
-          supported
-              ? 'Ombi litatumwa kwa $wallet — angalia PIN kwenye simu.'
-              : 'Nambari hii ($wallet) haipokei Push USSD. ${TanzaniaPhone.networksHint()}',
-          style: TextStyle(
-            fontSize: 12.5,
-            height: 1.35,
-            color: supported ? _accentCta.withValues(alpha: 0.95) : const Color(0xFFFFB74D),
-            fontWeight: FontWeight.w600,
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildAnimatedPayCta({required bool showPayCta, required bool payEnabled}) {
-    return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 280),
-      transitionBuilder: (child, animation) => FadeTransition(
-        opacity: animation,
-        child: SizeTransition(sizeFactor: animation, child: child),
-      ),
-      child: showPayCta
-          ? Padding(
-              key: const ValueKey('pay-button'),
-              padding: const EdgeInsets.only(top: 16),
-              child: TweenAnimationBuilder<double>(
-                tween: Tween(begin: 0.98, end: 1.0),
-                duration: const Duration(milliseconds: 280),
-                curve: Curves.easeOutCubic,
-                builder: (_, scale, child) => Transform.scale(scale: scale, child: child),
-                child: _PremiumPayCta(
-                  submitting: _submitting,
-                  onPressed: payEnabled ? _send : null,
-                ),
-              ),
-            )
-          : const SizedBox.shrink(key: ValueKey('no-pay-button')),
-    );
-  }
 }
 
-/// Full-screen feedback while the payment request is being created (no silent gap).
-class _PaymentProcessingOverlay extends StatelessWidget {
-  const _PaymentProcessingOverlay({required this.status});
-
-  final String status;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.black.withValues(alpha: 0.78),
-      child: SafeArea(
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 28),
-            child: Container(
-              constraints: const BoxConstraints(maxWidth: 380),
-              padding: const EdgeInsets.fromLTRB(28, 32, 28, 28),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(24),
-                gradient: const LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [Color(0xFF151B2E), Color(0xFF0A0F18)],
-                ),
-                border: Border.all(color: const Color(0x28FFFFFF)),
-                boxShadow: [
-                  BoxShadow(
-                    color: const Color(0xFF22C55E).withValues(alpha: 0.12),
-                    blurRadius: 32,
-                    spreadRadius: -8,
-                  ),
-                ],
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const SizedBox(
-                    width: 52,
-                    height: 52,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 3.2,
-                      color: Color(0xFF4ADE80),
-                    ),
-                  ),
-                  const SizedBox(height: 22),
-                  AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 280),
-                    child: Text(
-                      status,
-                      key: ValueKey<String>(status),
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white,
-                        height: 1.35,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(999),
-                    child: const LinearProgressIndicator(
-                      minHeight: 4,
-                      backgroundColor: Color(0x18FFFFFF),
-                      color: Color(0xFF22C55E),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    'Usifunge programu. Ombi la PIN linatumwa kwenye simu yako.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 13,
-                      height: 1.4,
-                      color: Colors.white.withValues(alpha: 0.62),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
 
 /// Full-width premium CTA — gradient, glow, clear hierarchy (Fungua zote tab only; no WhatsApp FAB here).
 class _PremiumPayCta extends StatelessWidget {
@@ -1820,305 +1947,6 @@ class _PremiumPayCta extends StatelessWidget {
           ),
         ),
       ),
-    );
-  }
-}
-
-class _PayAmbientLayer extends StatelessWidget {
-  const _PayAmbientLayer({required this.accent});
-  final Color accent;
-
-  @override
-  Widget build(BuildContext context) {
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        const DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [Color(0xFF02040A), Color(0xFF0B1220), Color(0xFF050810)],
-              stops: [0.0, 0.42, 1.0],
-            ),
-          ),
-        ),
-        Positioned(
-          top: -100,
-          right: -80,
-          child: Container(
-            width: 280,
-            height: 280,
-            decoration: BoxDecoration(shape: BoxShape.circle, color: accent.withValues(alpha: 0.11)),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _PaymentInstructionModal extends StatelessWidget {
-  const _PaymentInstructionModal({
-    required this.bundleLabel,
-    required this.onContinue,
-  });
-
-  final String? bundleLabel;
-  final VoidCallback onContinue;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.black.withValues(alpha: 0.82),
-      child: SafeArea(
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 22),
-            child: Container(
-              constraints: const BoxConstraints(maxWidth: 420),
-              padding: const EdgeInsets.fromLTRB(24, 28, 24, 20),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(24),
-                gradient: const LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [Color(0xFF151B2E), Color(0xFF0A0F18)],
-                ),
-                border: Border.all(color: const Color(0x28FFFFFF)),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.smartphone_rounded, size: 38, color: Colors.white),
-                  const SizedBox(height: 16),
-                  const Text(
-                    'Hatua inayofuata - simu yako',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800, color: Colors.white),
-                  ),
-                  if (bundleLabel != null && bundleLabel!.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      'Chaguo: $bundleLabel',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: _accentBlue.withValues(alpha: 0.95),
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 16),
-                  Text(
-                    'Angalia katika simu yako na umalizie hatua zilizobakia kukamilisha zoezi zima.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 15, height: 1.55, color: Colors.white.withValues(alpha: 0.82)),
-                  ),
-                  const SizedBox(height: 22),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton(
-                      onPressed: onContinue,
-                      child: const Text('Nimeelewa - endelea'),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _PaymentSessionEndedModal extends StatelessWidget {
-  const _PaymentSessionEndedModal({
-    required this.failed,
-    required this.detail,
-    required this.onStartOver,
-  });
-
-  final bool failed;
-  final String? detail;
-  final VoidCallback onStartOver;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.black.withValues(alpha: 0.84),
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 22),
-          child: Container(
-            constraints: const BoxConstraints(maxWidth: 400),
-            padding: const EdgeInsets.fromLTRB(24, 28, 24, 22),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(24),
-              color: const Color(0xFF171F35),
-              border: Border.all(color: const Color(0x28FFFFFF)),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  failed ? 'Malipo hayajakamilika' : 'Muda wa kusubiri umeisha',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w800, color: Colors.white),
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  detail ?? 'Jaribu tena.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.white.withValues(alpha: 0.8)),
-                ),
-                const SizedBox(height: 18),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton(
-                    onPressed: onStartOver,
-                    child: const Text('Anza upya - hatua ya 1'),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _PaymentWaitingModal extends StatelessWidget {
-  const _PaymentWaitingModal({
-    required this.remainingSeconds,
-    required this.maxWaitSeconds,
-  });
-
-  final int remainingSeconds;
-  final int maxWaitSeconds;
-
-  @override
-  Widget build(BuildContext context) {
-    final max = maxWaitSeconds <= 0 ? 1 : maxWaitSeconds;
-    final elapsed = (max - remainingSeconds).clamp(0, max);
-    final progress = (elapsed / max).clamp(0.0, 1.0);
-    return Material(
-      color: Colors.black.withValues(alpha: 0.76),
-      child: Center(
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 380),
-          padding: const EdgeInsets.all(26),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(26),
-            color: const Color(0xFF141B2D),
-            border: Border.all(color: Colors.white24),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SizedBox(
-                width: 48,
-                height: 48,
-                child: CircularProgressIndicator(
-                  strokeWidth: 3,
-                  color: Color(0xFF4ADE80),
-                ),
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                'Subiri uthibitisho kwenye simu',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: Colors.white),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Thibitisha PIN kwenye simu yako',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.white.withValues(alpha: 0.75),
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Usibonyeze Lipia sasa tena. PIN kwenye simu ndiyo inayothibitisha malipo.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 13,
-                  height: 1.35,
-                  color: Colors.white.withValues(alpha: 0.62),
-                ),
-              ),
-              const SizedBox(height: 14),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(999),
-                child: LinearProgressIndicator(
-                  value: progress > 0.01 ? progress : null,
-                  minHeight: 5,
-                  backgroundColor: Colors.white10,
-                  color: const Color(0xFF22C55E),
-                ),
-              ),
-              const SizedBox(height: 14),
-              Text(
-                remainingSeconds <= 0
-                    ? 'Tunahakiki malipo mara kwa mara…'
-                    : 'Baki sekunde $remainingSeconds · thibitisha PIN kwenye simu',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.white.withValues(alpha: 0.82), height: 1.35),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _PayPremiumHero extends StatelessWidget {
-  const _PayPremiumHero({required this.accent});
-  final Color accent;
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Text(
-          'Fungua channel zote papo hapo',
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: 28,
-            height: 1.15,
-            fontWeight: FontWeight.w800,
-            letterSpacing: -0.75,
-            color: accent,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _PayGlassPanel extends StatelessWidget {
-  const _PayGlassPanel({required this.child});
-  final Widget child;
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: _payLine),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Colors.white.withValues(alpha: 0.07),
-            Colors.white.withValues(alpha: 0.02),
-          ],
-        ),
-      ),
-      child: child,
     );
   }
 }
@@ -2399,41 +2227,6 @@ class _Bundle {
   final Color accent1;
   final Color accent2;
   final String badge;
-}
-
-class _Reveal extends StatelessWidget {
-  const _Reveal({
-    required this.controller,
-    required this.delay,
-    required this.child,
-  });
-
-  final AnimationController controller;
-  final double delay;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final start = delay.clamp(0.0, 0.9);
-    final animation = CurvedAnimation(
-      parent: controller,
-      curve: Interval(start, 1.0, curve: Curves.easeOutCubic),
-    );
-    return AnimatedBuilder(
-      animation: animation,
-      builder: (_, child) {
-        final t = animation.value;
-        return Opacity(
-          opacity: t,
-          child: Transform.translate(
-            offset: Offset(0, (1 - t) * 18),
-            child: child,
-          ),
-        );
-      },
-      child: child,
-    );
-  }
 }
 
 class _DesktopPayAmbient extends StatelessWidget {
@@ -3035,6 +2828,210 @@ class _DesktopPlanCard extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+/// Full-screen feedback while the payment request is sent: 0% -> 100%.
+class _PaymentProcessingOverlay extends StatelessWidget {
+  const _PaymentProcessingOverlay({required this.status, required this.progress});
+
+  final String status;
+  final double progress;
+
+  @override
+  Widget build(BuildContext context) {
+    final done = progress >= 1;
+    return PayOverlay(
+      maxWidth: 380,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 260),
+            transitionBuilder: (c, a) => ScaleTransition(scale: a, child: c),
+            child: done
+                ? const PayDialogIcon(
+                    key: ValueKey('sent'),
+                    icon: Icons.mark_email_read_rounded,
+                    color: kPayGood,
+                    size: 84,
+                  )
+                : const SupasokaLoader(key: ValueKey('loading'), size: 84),
+          ),
+          const SizedBox(height: 22),
+          PayProgressBar(progress: progress),
+          const SizedBox(height: 20),
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 260),
+            child: Text(
+              status,
+              key: ValueKey<String>(status),
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: done ? 18 : 16,
+                fontWeight: FontWeight.w800,
+                color: Colors.white,
+                height: 1.4,
+              ),
+            ),
+          ),
+          if (!done) ...[
+            const SizedBox(height: 10),
+            Text(
+              'Usifunge programu.',
+              style: TextStyle(
+                fontSize: 13,
+                color: Colors.white.withValues(alpha: 0.55),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _PaymentInstructionModal extends StatelessWidget {
+  const _PaymentInstructionModal({
+    required this.bundleLabel,
+    required this.onContinue,
+  });
+
+  final String? bundleLabel;
+  final VoidCallback onContinue;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = bundleLabel?.trim() ?? '';
+    return PayOverlay(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const PayDialogIcon(icon: Icons.smartphone_rounded, color: BrandPalette.orange),
+          const SizedBox(height: 18),
+          const PayDialogTitle('Angalia simu yako'),
+          if (label.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(999),
+                color: BrandPalette.orangeRed.withValues(alpha: 0.14),
+                border: Border.all(color: BrandPalette.orangeRed.withValues(alpha: 0.5)),
+              ),
+              child: Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w800,
+                  color: BrandPalette.orange,
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 20),
+          const PayNextSteps(
+            steps: [
+              'Dirisha la PIN litatokea kwenye simu yako.',
+              'Weka PIN ya mtandao wako wa pesa.',
+              'Rudi hapa - tutakufungulia papo hapo.',
+            ],
+          ),
+          const SizedBox(height: 24),
+          PayPrimaryButton(label: 'Nimeelewa, endelea', height: 54, onPressed: onContinue),
+        ],
+      ),
+    );
+  }
+}
+
+class _PaymentSessionEndedModal extends StatelessWidget {
+  const _PaymentSessionEndedModal({
+    required this.failed,
+    required this.detail,
+    required this.onStartOver,
+  });
+
+  final bool failed;
+  final String? detail;
+  final VoidCallback onStartOver;
+
+  @override
+  Widget build(BuildContext context) {
+    return PayOverlay(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          PayDialogIcon(
+            icon: failed ? Icons.priority_high_rounded : Icons.hourglass_disabled_rounded,
+            color: failed ? kPayBad : kPayWarn,
+          ),
+          const SizedBox(height: 18),
+          PayDialogTitle(failed ? 'Malipo hayajakamilika' : 'Muda wa kusubiri umeisha'),
+          const SizedBox(height: 10),
+          PayDialogBody(detail ?? 'Jaribu tena.'),
+          const SizedBox(height: 22),
+          PayPrimaryButton(label: 'Jaribu tena', height: 54, onPressed: onStartOver),
+        ],
+      ),
+    );
+  }
+}
+
+class _PaymentWaitingModal extends StatelessWidget {
+  const _PaymentWaitingModal({
+    required this.remainingSeconds,
+    required this.maxWaitSeconds,
+    this.phone = '',
+    this.onResend,
+  });
+
+  final int remainingSeconds;
+  final int maxWaitSeconds;
+  final String phone;
+  final VoidCallback? onResend;
+
+  @override
+  Widget build(BuildContext context) {
+    return PayOverlay(
+      maxWidth: 380,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          PayCountdownRing(
+            remainingSeconds: remainingSeconds,
+            totalSeconds: maxWaitSeconds,
+          ),
+          const SizedBox(height: 22),
+          const PayDialogTitle('Weka namba ya siri'),
+          const SizedBox(height: 10),
+          PayDialogBody(
+            remainingSeconds <= 0
+                ? 'Tunahakiki malipo yako...'
+                : phone.isEmpty
+                    ? 'Ombi limetumwa. Weka namba ya siri (PIN) kwenye simu yako.'
+                    : 'Ombi limetumwa kwenye $phone. Weka namba ya siri (PIN) kwenye simu hiyo.',
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Usibonyeze "Lipia sasa" tena.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 12.5, color: Colors.white.withValues(alpha: 0.5)),
+          ),
+          // Still no PIN on the phone after ~25s: let the viewer ask for a fresh request.
+          if (onResend != null && remainingSeconds > 0 && maxWaitSeconds - remainingSeconds >= 25) ...[
+            const SizedBox(height: 16),
+            TextButton.icon(
+              onPressed: onResend,
+              icon: const Icon(Icons.refresh_rounded, size: 18, color: BrandPalette.orange),
+              label: const Text(
+                'Sijapata ombi? Tuma tena',
+                style: TextStyle(color: BrandPalette.orange, fontWeight: FontWeight.w800),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }

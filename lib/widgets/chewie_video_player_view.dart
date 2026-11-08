@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 import 'package:chewie/chewie.dart';
 
+import 'supasoka_loader.dart';
+
 /// Chewie UI over [video_player] — HLS/MP4 progressive on mobile.
 class ChewieVideoPlayerView extends StatefulWidget {
   const ChewieVideoPlayerView({
@@ -90,7 +92,7 @@ class _ChewieVideoPlayerViewState extends State<ChewieVideoPlayerView> {
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      return const Center(child: CircularProgressIndicator());
+      return const Center(child: SupasokaLoader(size: 120));
     }
     if (_chewie == null || _video == null) {
       return const Center(

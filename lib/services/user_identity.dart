@@ -10,6 +10,9 @@ import 'package:supasoka/config/api_config.dart';
 const _prefsPublicId = 'supasoka_public_user_id';
 const _prefsPublicPhone = 'supasoka_public_user_phone';
 const _prefsInstallMs = 'supasoka_install_time_ms';
+const _prefsDisplayName = 'supasoka_public_user_name';
+/// Second copy of the id so a damaged/partial preference write can never mint a new one.
+const _prefsPublicIdBackup = 'supasoka_public_user_id_bak';
 
 /// Local premium mirror only — never wipe the stable public id / phone on update.
 const _localPremiumCacheKeys = <String>[
@@ -77,11 +80,46 @@ class UserIdentity {
     final p = await SharedPreferences.getInstance();
     var id = p.getString(_prefsPublicId)?.trim();
     if (id != null && id.isNotEmpty && _isValidPublicId(id)) {
+      if (p.getString(_prefsPublicIdBackup) != id) {
+        await p.setString(_prefsPublicIdBackup, id);
+      }
       return id;
+    }
+    final backup = p.getString(_prefsPublicIdBackup)?.trim();
+    if (backup != null && _isValidPublicId(backup)) {
+      await p.setString(_prefsPublicId, backup);
+      return backup;
     }
     id = 'User-${_randomSuffix5()}';
     await p.setString(_prefsPublicId, id);
+    await p.setString(_prefsPublicIdBackup, id);
     return id;
+  }
+
+  /// Name the viewer typed on the payments screen. Shown in the profile next to the
+  /// permanent `User-xxxxx` id. Observed by the profile so it updates instantly.
+  static final ValueNotifier<String?> displayNameNotifier = ValueNotifier<String?>(null);
+
+  static String _cleanName(String? raw) {
+    var n = (raw ?? '').trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (n.length > 60) n = n.substring(0, 60).trim();
+    return n;
+  }
+
+  static Future<String?> getDisplayName() async {
+    final p = await SharedPreferences.getInstance();
+    final n = _cleanName(p.getString(_prefsDisplayName));
+    if (n.isEmpty) return null;
+    if (displayNameNotifier.value != n) displayNameNotifier.value = n;
+    return n;
+  }
+
+  static Future<void> saveDisplayName(String name) async {
+    final n = _cleanName(name);
+    if (n.length < 2 || _isValidPublicId(n)) return;
+    final p = await SharedPreferences.getInstance();
+    await p.setString(_prefsDisplayName, n);
+    displayNameNotifier.value = n;
   }
 
   /// Persist a server-recovered id (active subscription found by phone).
@@ -92,6 +130,7 @@ class UserIdentity {
     final current = p.getString(_prefsPublicId)?.trim();
     if (current == id) return;
     await p.setString(_prefsPublicId, id);
+    await p.setString(_prefsPublicIdBackup, id);
     if (kDebugMode) {
       debugPrint('UserIdentity: adopted recovered public id');
     }
@@ -119,9 +158,12 @@ class UserIdentity {
   /// the server returns the old `publicId` and we adopt it locally.
   static Future<({String publicId, bool recovered, int? premiumUntilMs})> registerWithBackend({
     String? phone,
+    String? name,
   }) async {
     final base = apiConfigUrl.trim();
     final localId = await getOrCreatePublicId();
+    if (name != null) await saveDisplayName(name);
+    final displayName = await getDisplayName();
     if (base.isEmpty) {
       return (publicId: localId, recovered: false, premiumUntilMs: null);
     }
@@ -132,7 +174,8 @@ class UserIdentity {
     );
     final body = <String, dynamic>{
       'publicId': localId,
-      'profileUsername': localId,
+      'profileUsername': displayName ?? localId,
+      'displayName': ?displayName,
     };
     final phoneTrim = phone?.trim();
     if (phoneTrim != null && phoneTrim.isNotEmpty) {
@@ -168,6 +211,11 @@ class UserIdentity {
                     : null;
             if (_isValidPublicId(serverId)) {
               await adoptPublicId(serverId);
+              // Recovered account: bring the name it was registered with back too.
+              final serverName = _cleanName('${j['profileUsername'] ?? ''}');
+              if (displayName == null && serverName.length >= 2 && serverName != serverId) {
+                await saveDisplayName(serverName);
+              }
               return (
                 publicId: serverId,
                 recovered: recovered || serverId != localId,

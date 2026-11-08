@@ -9,11 +9,17 @@ import 'package:supasoka/services/user_identity.dart';
 import 'package:supasoka/services/subscription_store.dart';
 import 'package:supasoka/theme/app_typography.dart';
 import 'package:supasoka/theme/brand_palette.dart';
+import 'package:supasoka/widgets/supasoka_loader.dart';
 
-String _avatarLetters(String publicId) {
-  final tail =
-      publicId.startsWith('User-') && publicId.length > 5 ? publicId.substring(5) : publicId;
-  final alnum = tail.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '');
+String _avatarLetters(String source) {
+  final words = source.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+  if (!source.startsWith('User-') && words.length >= 2) {
+    final a = words.first.characters.first;
+    final b = words.last.characters.first;
+    return '$a$b'.toUpperCase();
+  }
+  final tail = source.startsWith('User-') && source.length > 5 ? source.substring(5) : source;
+  final alnum = tail.replaceAll(RegExp(r'[^\p{L}\p{N}]', unicode: true), '');
   if (alnum.length >= 2) return alnum.substring(0, 2).toUpperCase();
   if (alnum.isNotEmpty) return '${alnum[0]}•'.toUpperCase();
   return 'SK';
@@ -46,12 +52,14 @@ class ProfileScreen extends StatefulWidget {
 
 class _ProfileScreenState extends State<ProfileScreen> {
   String? _username;
+  String? _name;
   Timer? _countdownTimer;
 
   @override
   void initState() {
     super.initState();
     SubscriptionStore.premiumUntilNotifier.addListener(_onPremiumNotifier);
+    UserIdentity.displayNameNotifier.addListener(_onNameNotifier);
     _loadUsername();
     _syncCountdownTimer();
   }
@@ -59,6 +67,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   void dispose() {
     SubscriptionStore.premiumUntilNotifier.removeListener(_onPremiumNotifier);
+    UserIdentity.displayNameNotifier.removeListener(_onNameNotifier);
     _countdownTimer?.cancel();
     super.dispose();
   }
@@ -69,10 +78,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _syncCountdownTimer();
   }
 
+  void _onNameNotifier() {
+    if (!mounted) return;
+    setState(() => _name = UserIdentity.displayNameNotifier.value);
+  }
+
   Future<void> _loadUsername() async {
     final id = await UserIdentity.getOrCreatePublicId();
+    final name = await UserIdentity.getDisplayName();
     if (!mounted) return;
-    setState(() => _username = id);
+    setState(() {
+      _username = id;
+      _name = name;
+    });
   }
 
   void _syncCountdownTimer() {
@@ -103,9 +121,24 @@ class _ProfileScreenState extends State<ProfileScreen> {
     ScaffoldMessenger.of(context).clearSnackBars();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Jina lako limenakiliwa: $id', style: rajdhani(14, weight: FontWeight.w600)),
+        content: Row(
+          children: [
+            const Icon(Ionicons.checkmark_circle, size: 20, color: BrandPalette.accent),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'ID yako imenakiliwa: $id',
+                style: rajdhani(15, weight: FontWeight.w700).copyWith(color: Colors.white),
+              ),
+            ),
+          ],
+        ),
         behavior: SnackBarBehavior.floating,
         backgroundColor: BrandPalette.bgMid,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: BrandPalette.accent.withValues(alpha: 0.5)),
+        ),
         duration: const Duration(seconds: 2),
       ),
     );
@@ -114,8 +147,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   Widget build(BuildContext context) {
     final username = _username;
-    final displayName = username ?? '...';
-    final letters = username != null ? _avatarLetters(username) : 'SK';
+    final name = _name;
+    final letters = name != null
+        ? _avatarLetters(name)
+        : (username != null ? _avatarLetters(username) : 'SK');
     final top = MediaQuery.paddingOf(context).top;
 
     final until = SubscriptionStore.premiumUntilNotifier.value;
@@ -125,10 +160,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     return ColoredBox(
       color: BrandPalette.bgDeep,
-      child: RefreshIndicator(
-        color: BrandPalette.accent,
-        backgroundColor: BrandPalette.bgMid,
-        onRefresh: () => context.read<ContentStore>().refresh(),
+      child: RefreshIndicator.noSpinner(
+        onRefresh: () => AppLoader.run(() async {
+          await context.read<ContentStore>().refresh();
+          await SubscriptionStore.syncPremiumFromBackend(force: true);
+        }),
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: EdgeInsets.fromLTRB(20, top + 16, 20, 100),
@@ -171,6 +207,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
             ),
             const SizedBox(height: 14),
+            if (name != null)
+              Center(
+                child: Text(
+                  name,
+                  key: const ValueKey('profile-name'),
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: rajdhani(24, weight: FontWeight.w800).copyWith(color: BrandPalette.white),
+                ),
+              ),
             Center(
               child: InkWell(
                 onTap: username != null ? _copyUsername : null,
@@ -182,8 +229,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     children: [
                       Flexible(
                         child: Text(
-                          displayName,
-                          style: orbitron(16).copyWith(color: BrandPalette.white, letterSpacing: 0.5),
+                          username ?? '...',
+                          key: const ValueKey('profile-id'),
+                          style: orbitron(name != null ? 13 : 16).copyWith(
+                            color: name != null
+                                ? BrandPalette.white.withValues(alpha: 0.6)
+                                : BrandPalette.white,
+                            letterSpacing: 0.5,
+                          ),
                         ),
                       ),
                       if (username != null) ...[
@@ -195,6 +248,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ),
               ),
             ),
+            if (name == null)
+              Center(
+                child: Text(
+                  'Andika jina lako kwenye Malipo ili lionekane hapa.',
+                  textAlign: TextAlign.center,
+                  style: rajdhani(12).copyWith(color: BrandPalette.white.withValues(alpha: 0.45)),
+                ),
+              ),
             const SizedBox(height: 24),
             _SubscriptionCard(
               isPremium: isPremium,

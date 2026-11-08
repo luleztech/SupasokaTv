@@ -11,6 +11,7 @@ import 'package:supasoka/theme/app_typography.dart';
 import 'package:supasoka/widgets/app_header.dart';
 import 'package:supasoka/widgets/channel_card.dart';
 import 'package:supasoka/widgets/premium_ui.dart';
+import 'package:supasoka/widgets/supasoka_loader.dart';
 
 class ChannelsScreen extends StatefulWidget {
   const ChannelsScreen({super.key});
@@ -113,9 +114,8 @@ class _ChannelsScreenState extends State<ChannelsScreen> {
             const PremiumAmbientBackground(),
             ColoredBox(
       color: Colors.transparent,
-      child: RefreshIndicator(
-        color: t.accent,
-        onRefresh: () => context.read<ContentStore>().refresh(),
+      child: RefreshIndicator.noSpinner(
+        onRefresh: () => AppLoader.run(context.read<ContentStore>().refresh),
         child: CustomScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
