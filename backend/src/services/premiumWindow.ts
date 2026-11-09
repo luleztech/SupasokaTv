@@ -22,34 +22,26 @@ type PaidOrderRow = {
 };
 
 /**
- * Every confirmed order that belongs to this account: ordered by the account
- * itself, or by a phone number the account is registered under (any stored shape).
+ * Every confirmed order that belongs to this account. Only orders placed by the account
+ * itself count: a phone number never lends another account's payments. (phone is kept
+ * for call-site compatibility and is ignored.)
  */
 export async function loadPaidOrdersForUser(
   userId: string,
-  phone: string,
+  _phone: string,
 ): Promise<PaidOrderForCeiling[]> {
   const pool = getPool();
   if (!pool) return [];
   await ensurePaymentIntentsTable();
-
-  const { phoneIdentityCandidates } = await import('./userDirectory.js');
-  const phones = phoneIdentityCandidates(phone);
 
   const pays = await pool.query<PaidOrderRow>(
     `SELECT DISTINCT ON (order_id)
             order_id, plan_id, amount_tzs, activated_at_ms, premium_granted_until_ms
      FROM payment_intents
      WHERE activated_at_ms IS NOT NULL
-       AND (
-         public_id = $1
-         OR (cardinality($2::text[]) > 0 AND (
-           buyer_phone = ANY($2::text[])
-           OR public_id IN (SELECT id FROM users WHERE legacy_user_id = ANY($2::text[]))
-         ))
-       )
+       AND public_id = $1
      ORDER BY order_id, activated_at_ms ASC`,
-    [userId, phones],
+    [userId],
   );
   if (pays.rows.length === 0) return [];
 

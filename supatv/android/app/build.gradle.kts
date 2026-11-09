@@ -5,7 +5,8 @@ plugins {
 
 android {
     namespace = "com.ayubu.supasoka"
-    compileSdk = flutter.compileSdkVersion
+    // Never fall below Google Play's required target API (36).
+    compileSdk = maxOf(flutter.compileSdkVersion, 36)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -18,7 +19,7 @@ android {
         // Same package as mobile Supasoka — required for CDN / playback access.
         applicationId = "com.ayubu.supasoka"
         minSdk = maxOf(flutter.minSdkVersion, 24)
-        targetSdk = flutter.targetSdkVersion
+        targetSdk = maxOf(flutter.targetSdkVersion, 36)
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }

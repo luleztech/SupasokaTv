@@ -17,6 +17,7 @@ import {
 import { importAppUpdateSettings } from '../../services/appUpdateSettingsImport';
 import { HttpError } from '../../middleware/errorHandler';
 import { requireAdmin } from '../../middleware/adminAuth';
+import { clearDeviceBinding } from '../../services/deviceBinding';
 import { logger } from '../../lib/logger';
 import { applyAdminPremiumUpdate, deleteUserById, isValidPublicUserId, listExpiredPublicUserIds, listUsersForAdmin } from '../../services/userDirectory';
 import {
@@ -33,6 +34,14 @@ import {
 import { providerHealthSnapshot } from '../../services/unifiedPayments';
 import { revokeAllActivePremium, revokePremiumWithoutVerifiedPayment, capOverlongPremiumFromPayments } from '../../services/premiumCleanup';
 import { fetchPaymentHealth } from '../../services/paymentHealth';
+import {
+  approveAdminPayment,
+  getAdminPayment,
+  listAdminPayments,
+  refreshAdminPayment,
+  rejectAdminPayment,
+  type AdminPaymentFilter,
+} from '../../services/adminPayments';
 
 export const adminRouter = Router();
 
@@ -252,10 +261,84 @@ adminRouter.get('/payment-health', requireAdmin, async (_req, res, next) => {
   }
 });
 
+/** Every payment attempt with SonicPesa id, status, payer name + number, newest first. */
+adminRouter.get('/payments', requireAdmin, async (req, res, next) => {
+  try {
+    const rawFilter = String(req.query.filter ?? 'all').toLowerCase();
+    const filter = (['all', 'paid', 'pending', 'attention', 'failed'] as const).includes(rawFilter as never)
+      ? (rawFilter as AdminPaymentFilter)
+      : 'all';
+    const out = await listAdminPayments({
+      filter,
+      q: String(req.query.q ?? ''),
+      limit: Number(req.query.limit ?? 40),
+      offset: Number(req.query.offset ?? 0),
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, ...out, serverNowMs: Date.now() });
+  } catch (e) {
+    next(e);
+  }
+});
+
+adminRouter.get('/payments/:orderId', requireAdmin, async (req, res, next) => {
+  try {
+    const payment = await getAdminPayment(String(req.params.orderId ?? '').trim());
+    if (!payment) {
+      res.status(404).json({ ok: false, error: 'Payment not found' });
+      return;
+    }
+    res.json({ ok: true, payment });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/** Admin confirms the money arrived — upgrades the user for the package's duration (once). */
+adminRouter.post('/payments/:orderId/approve', requireAdmin, async (req, res, next) => {
+  try {
+    const note = String(((req.body ?? {}) as Record<string, unknown>).note ?? '');
+    const out = await approveAdminPayment(String(req.params.orderId ?? ''), note);
+    res.json({ ok: true, ...out });
+  } catch (e) {
+    next(e);
+  }
+});
+
+adminRouter.post('/payments/:orderId/reject', requireAdmin, async (req, res, next) => {
+  try {
+    const reason = String(((req.body ?? {}) as Record<string, unknown>).reason ?? '');
+    const payment = await rejectAdminPayment(String(req.params.orderId ?? ''), reason);
+    res.json({ ok: true, payment });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/** Re-check the order with SonicPesa now; unlocks the user if the gateway says it is paid. */
+adminRouter.post('/payments/:orderId/refresh', requireAdmin, async (req, res, next) => {
+  try {
+    const out = await refreshAdminPayment(String(req.params.orderId ?? ''));
+    res.json({ ok: true, ...out });
+  } catch (e) {
+    next(e);
+  }
+});
+
 adminRouter.delete('/users/:id', requireAdmin, async (req, res, next) => {
   try {
     const ok = await deleteUserById(String(req.params.id ?? ''));
     res.json({ ok: true, deleted: ok });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/** Forget the bound device so the owner can sign in on a new phone. */
+adminRouter.post('/users/:id/reset-device', requireAdmin, async (req, res, next) => {
+  try {
+    const ok = await clearDeviceBinding(String(req.params.id ?? ''));
+    res.json({ ok: true, reset: ok });
   } catch (e) {
     next(e);
   }

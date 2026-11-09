@@ -6,7 +6,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supasoka/config/api.dart';
 import 'package:supasoka/config/api_config.dart';
 import 'package:supasoka/config/payment_helpers.dart'
-    show isPaymentCompleted, isPaymentTerminalFailure, paymentStatusFromCheckResponse;
+    show
+        isPaymentCompleted,
+        isPaymentTerminalFailure,
+        paymentStatusFromCheckResponse;
 import 'package:supasoka/services/app_update_service.dart';
 import 'package:supasoka/services/subscription_store.dart';
 import 'package:supasoka/services/user_identity.dart';
@@ -31,9 +34,7 @@ class PremiumRecovery {
     if (base.isEmpty) return null;
     final origin = base.replaceAll(RegExp(r'/$'), '');
     final versionHeaders = await appVersionHeaders();
-    final uris = [
-      Uri.parse('$origin/api/v1/public/confirm-premium'),
-    ];
+    final uris = [Uri.parse('$origin/api/v1/public/confirm-premium')];
     for (var attempt = 0; attempt < 5; attempt++) {
       final uri = uris[0];
       try {
@@ -64,7 +65,8 @@ class PremiumRecovery {
               const skewGraceMs = 5 * 60 * 1000;
               final nowMs = DateTime.now().millisecondsSinceEpoch;
               if (raw is int && raw > nowMs - skewGraceMs) return raw;
-              if (raw is num && raw.toInt() > nowMs - skewGraceMs) return raw.toInt();
+              if (raw is num && raw.toInt() > nowMs - skewGraceMs)
+                return raw.toInt();
             }
           } catch (_) {}
         } else if ((res.statusCode == 402 ||
@@ -72,7 +74,9 @@ class PremiumRecovery {
                 res.statusCode == 500 ||
                 res.statusCode == 503) &&
             attempt < 4) {
-          await Future<void>.delayed(Duration(milliseconds: 1200 + (attempt * 900)));
+          await Future<void>.delayed(
+            Duration(milliseconds: 1200 + (attempt * 900)),
+          );
           continue;
         }
       } catch (e) {
@@ -80,7 +84,9 @@ class PremiumRecovery {
           debugPrint('PremiumRecovery.confirm failed: $e');
         }
         if (attempt < 4) {
-          await Future<void>.delayed(Duration(milliseconds: 1000 + (attempt * 700)));
+          await Future<void>.delayed(
+            Duration(milliseconds: 1000 + (attempt * 700)),
+          );
           continue;
         }
       }
@@ -102,7 +108,8 @@ class PremiumRecovery {
     final recovered = await recoverPendingPaymentIfAny();
     await SubscriptionStore.syncPremiumFromBackend(force: true);
     final active =
-        SubscriptionStore.premiumUntilNotifier.value?.isAfter(DateTime.now()) ?? false;
+        SubscriptionStore.premiumUntilNotifier.value?.isAfter(DateTime.now()) ??
+        false;
     if (active) return true;
     if (recovered) return true;
 
@@ -178,25 +185,43 @@ class PremiumRecovery {
 
   static Future<void> markPendingPaymentCreatedNow() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(_pendingCreatedAtKey, DateTime.now().millisecondsSinceEpoch);
+    await prefs.setInt(
+      _pendingCreatedAtKey,
+      DateTime.now().millisecondsSinceEpoch,
+    );
   }
 
-  static Future<({bool userExists, int? premiumUntilMs})> fetchUserPremiumRecord(String publicId) async {
+  static Future<({bool userExists, int? premiumUntilMs})>
+  fetchUserPremiumRecord(String publicId) async {
     final base = apiConfigUrl.trim();
     if (base.isEmpty) return (userExists: false, premiumUntilMs: null);
     final origin = base.replaceAll(RegExp(r'/$'), '');
     final uri = Uri.parse('$origin/api/v1/public/user-premium/$publicId');
     try {
-      final res = await http.get(uri, headers: const {
-        'Cache-Control': 'no-cache',
-        'Accept': 'application/json',
-      }).timeout(const Duration(seconds: 10));
-      if (res.statusCode != 200) return (userExists: false, premiumUntilMs: null);
+      final res = await http
+          .get(
+            uri,
+            headers: {
+              'Cache-Control': 'no-cache',
+              'Accept': 'application/json',
+              ...await UserIdentity.deviceHeaders(),
+            },
+          )
+          .timeout(const Duration(seconds: 10));
+      if (res.statusCode != 200)
+        return (userExists: false, premiumUntilMs: null);
       final j = jsonDecode(res.body) as Map<String, dynamic>;
       if (j['ok'] != true) return (userExists: false, premiumUntilMs: null);
       final raw = j['premiumUntilMs'];
-      final premiumUntilMs = raw is int ? raw : raw is num ? raw.toInt() : null;
-      return (userExists: j['userExists'] == true, premiumUntilMs: premiumUntilMs);
+      final premiumUntilMs = raw is int
+          ? raw
+          : raw is num
+          ? raw.toInt()
+          : null;
+      return (
+        userExists: j['userExists'] == true,
+        premiumUntilMs: premiumUntilMs,
+      );
     } catch (_) {
       return (userExists: false, premiumUntilMs: null);
     }
@@ -237,7 +262,8 @@ class PremiumRecovery {
     try {
       final response = await paymentsApi.checkPaymentStatus(orderId);
       final paymentStatus = paymentStatusFromCheckResponse(response);
-      if (isPaymentTerminalFailure(paymentStatus) || response['consumed'] == true) {
+      if (isPaymentTerminalFailure(paymentStatus) ||
+          response['consumed'] == true) {
         // Dead order, or a receipt whose window already ended. Stop carrying it.
         await _clearPendingOrderPrefs();
         return false;
@@ -263,7 +289,8 @@ class PremiumRecovery {
         serverUntilMs = serverUntil.toInt();
       }
 
-      if (serverUntilMs == null || serverUntilMs <= DateTime.now().millisecondsSinceEpoch) {
+      if (serverUntilMs == null ||
+          serverUntilMs <= DateTime.now().millisecondsSinceEpoch) {
         final confirmed = await confirmPremiumOnBackend(
           orderId: orderId,
           publicId: publicId,
@@ -281,7 +308,8 @@ class PremiumRecovery {
         }
       }
 
-      if (serverUntilMs != null && serverUntilMs > DateTime.now().millisecondsSinceEpoch) {
+      if (serverUntilMs != null &&
+          serverUntilMs > DateTime.now().millisecondsSinceEpoch) {
         await SubscriptionStore.setPremiumUntilMs(serverUntilMs);
         if (phone.isNotEmpty) {
           await UserIdentity.savePhoneNumber(phone);
@@ -299,7 +327,10 @@ class PremiumRecovery {
 
       await SubscriptionStore.syncPremiumFromBackend(force: true);
       await SubscriptionStore.refreshNotifierFromPrefs();
-      return SubscriptionStore.premiumUntilNotifier.value?.isAfter(DateTime.now()) ?? false;
+      return SubscriptionStore.premiumUntilNotifier.value?.isAfter(
+            DateTime.now(),
+          ) ??
+          false;
     } catch (e) {
       if (kDebugMode) {
         debugPrint('PremiumRecovery.recoverPendingPaymentIfAny failed: $e');

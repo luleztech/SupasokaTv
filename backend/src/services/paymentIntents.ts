@@ -22,6 +22,8 @@ export type PaymentIntentRow = {
   activated_at_ms: string | null;
   /** Epoch ms when this order's premium window was written — one-shot; never re-grant after set. */
   premium_granted_until_ms: string | null;
+  /** Epoch ms when the gateway (or an admin) confirmed the money arrived. Only a verified order may unlock. */
+  payment_verified_at_ms: string | null;
   provider_payload: unknown;
 };
 
@@ -42,10 +44,7 @@ function normalizeStatus(raw: string): PaymentIntentStatus {
     s === 'APPROVED' ||
     s === 'AUTHORIZED' ||
     s === 'AUTHORISED' ||
-    s === 'CONFIRMED' ||
-    s === 'OK' ||
-    s === 'TRUE' ||
-    s === '1'
+    s === 'CONFIRMED'
   ) {
     return 'COMPLETED';
   }
@@ -95,6 +94,9 @@ async function ensurePaymentIntentsTableOnce(): Promise<void> {
   await pool.query(
     `ALTER TABLE payment_intents ADD COLUMN IF NOT EXISTS premium_granted_until_ms BIGINT`,
   );
+  await pool.query(`ALTER TABLE payment_intents ADD COLUMN IF NOT EXISTS payment_verified_at_ms BIGINT`);
+  // Orders that already unlocked a subscription were verified when they did.
+  await pool.query(`UPDATE payment_intents SET payment_verified_at_ms = activated_at_ms WHERE payment_verified_at_ms IS NULL AND activated_at_ms IS NOT NULL`);
 }
 
 export async function upsertPendingIntent(args: {
@@ -178,6 +180,21 @@ export async function markIntentActivated(orderId: string): Promise<void> {
   );
 }
 
+/** The gateway (or an admin) confirmed this order is paid. Unlock is only ever allowed after this. */
+export async function markIntentVerified(orderId: string): Promise<void> {
+  const pool = getPool();
+  if (!pool) return;
+  await ensurePaymentIntentsTable();
+  await pool.query(
+    `UPDATE payment_intents
+     SET status = 'COMPLETED',
+         payment_verified_at_ms = COALESCE(payment_verified_at_ms, $2),
+         updated_at = now()
+     WHERE order_id = $1`,
+    [orderId, Date.now()],
+  );
+}
+
 /** Record that this paid order already consumed its premium window (prevents forever re-grants). */
 export async function markIntentPremiumGranted(
   orderId: string,
@@ -205,7 +222,7 @@ export async function getIntent(orderId: string): Promise<PaymentIntentRow | nul
   await ensurePaymentIntentsTable();
   const res = await pool.query<PaymentIntentRow>(
     `SELECT order_id, public_id, plan_id, amount_tzs, buyer_phone, payment_provider,
-            status, provider_status, activated_at_ms, premium_granted_until_ms, provider_payload
+            status, provider_status, activated_at_ms, premium_granted_until_ms, payment_verified_at_ms, provider_payload
      FROM payment_intents
      WHERE order_id = $1
      LIMIT 1`,

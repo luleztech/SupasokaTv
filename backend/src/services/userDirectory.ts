@@ -1,6 +1,7 @@
 import { getPool } from '../db/pool';
 import { HttpError } from '../middleware/errorHandler';
 import { normalizePhoneToLocal0, toLocal0Digits } from '../lib/tzPhone';
+import { checkDevice } from './deviceBinding';
 import { enforcePaidPremiumWindow, adminGrantMs, noteWithAdminGrant, noteWithoutAdminGrant } from './premiumWindow';
 
 const publicIdRe = /^User-[A-Za-z2-9]{5}$/;
@@ -41,6 +42,10 @@ export type RegisterPublicUserResult = {
   recovered: boolean;
   premiumUntilMs: number | null;
   profileUsername: string;
+  /** The typed name belongs to another subscribed account, so it was not applied. */
+  nameTaken: boolean;
+  /** The account is bound to a different device: no premium is granted here. */
+  deviceMismatch: boolean;
 };
 
 /** Phone shapes we may have stored on `users.legacy_user_id` / `payment_intents.buyer_phone`. */
@@ -146,8 +151,25 @@ export async function findCanonicalUserByPhone(rawPhone: string): Promise<Canoni
   return null;
 }
 
-/** First open or returning viewer — upsert in `users` (no admin key). */
-export async function registerPublicUser(body: unknown): Promise<RegisterPublicUserResult> {
+/** Lower-cased, single-spaced name used to compare typed names. */
+export function nameKey(raw: string): string {
+  return String(raw ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+const NAME_KEY_SQL = `LOWER(REGEXP_REPLACE(TRIM(profile_username), '\\s+', ' ', 'g'))`;
+
+/**
+ * First open or returning viewer — upsert in `users` (no admin key).
+ *
+ * This never moves a device onto another account because a phone number or a name
+ * matches. Getting an old account back is the separate, verified restore flow
+ * (`accountRestore.ts`). The result only carries premium when the caller's device owns
+ * the account.
+ */
+export async function registerPublicUser(
+  body: unknown,
+  opts: { deviceToken?: string } = {},
+): Promise<RegisterPublicUserResult> {
   const pool = getPool();
   if (!pool) {
     throw new HttpError(503, 'DATABASE_URL is not configured', 'NO_DATABASE');
@@ -156,78 +178,44 @@ export async function registerPublicUser(body: unknown): Promise<RegisterPublicU
     throw new HttpError(400, 'Invalid JSON body', 'BAD_REQUEST');
   }
   const b = body as Record<string, unknown>;
-  let publicId = String(b.publicId ?? '').trim();
+  const publicId = String(b.publicId ?? '').trim();
   if (!isValidPublicUserId(publicId)) {
     throw new HttpError(400, 'publicId must match User-XXXXX (5 chars A–Z, a–z, 2–9)', 'BAD_PUBLIC_ID');
   }
   let profileUsername = String(b.profileUsername ?? '').trim();
   if (profileUsername.length === 0) profileUsername = publicId;
   if (profileUsername.length > 160) profileUsername = profileUsername.slice(0, 160);
-  // Name the viewer typed in the app ("Jina lako"). Stored as the account's username
-  // so the same person gets the same `User-xxxxx` + name back after a reinstall.
+  // Name the viewer typed in the app ("Jina lako").
   let typedName = String(b.displayName ?? '').replace(/\s+/g, ' ').trim();
   if (typedName.length > 60) typedName = typedName.slice(0, 60).trim();
   if (typedName.length < 2 || publicIdRe.test(typedName)) typedName = '';
+
+  // A name that belongs to a different, still-subscribed account cannot be taken over.
+  let nameTaken = false;
+  if (typedName) {
+    const clash = await pool.query<{ id: string }>(
+      `SELECT id FROM users
+       WHERE ${NAME_KEY_SQL} = $1
+         AND id <> $2
+         AND id ~ '^User-[A-Za-z2-9]{5}$'
+         AND premium_until_ms IS NOT NULL AND premium_until_ms > $3
+       LIMIT 1`,
+      [nameKey(typedName), publicId, Date.now()],
+    );
+    if (clash.rows.length > 0) {
+      nameTaken = true;
+      typedName = '';
+    }
+  }
   if (typedName) profileUsername = typedName;
 
   const rawPhone = String(b.legacyUserId ?? b.userNumber ?? b.phone ?? b.buyerPhone ?? '').trim();
   const phoneNorm = rawPhone ? normalizePhoneToLocal0(rawPhone) : { local: undefined as string | undefined };
   const legacyUserId = phoneNorm.local || rawPhone;
 
-  let recovered = false;
-  let premiumUntilMs: number | null = null;
-
-  // A phone that still has an active subscription gets that account back, so a
-  // reinstall or a new handset never strands a paid window on an abandoned id.
-  // But a handset whose OWN id is already subscribed keeps it: switching it to
-  // another id (because a different number was typed, or a number shared with a
-  // relative) is what made users lose their package and their username.
-  if (legacyUserId) {
-    const ownRow = await getUserPremiumRecord(publicId);
-    const ownActive = ownRow.userExists && isPremiumUntilActive(ownRow.premiumUntilMs);
-    if (!ownActive) {
-      const canonical = await findCanonicalUserByPhone(legacyUserId);
-      if (canonical && isPremiumUntilActive(canonical.premiumUntilMs)) {
-        if (canonical.id !== publicId) {
-          recovered = true;
-        }
-        publicId = canonical.id;
-        profileUsername = canonical.profileUsername || publicId;
-      }
-    }
-    // Reinstall / new handset with an expired (or never-paid) account: still hand back
-    // the id that number first registered under, so a viewer's id never changes.
-    // Only a brand-new id (no row, or a row with no phone yet) may be swapped.
-    if (!recovered) {
-      const own = await pool.query<{ legacy_user_id: string | null }>(
-        `SELECT legacy_user_id FROM users WHERE id = $1`,
-        [publicId],
-      );
-      const ownPhone = String(own.rows[0]?.legacy_user_id ?? '').trim();
-      if (!ownPhone) {
-        const prior = await pool.query<{ id: string; profile_username: string | null }>(
-          `SELECT id, profile_username
-           FROM users
-           WHERE legacy_user_id = ANY($1::text[])
-             AND id ~ '^User-[A-Za-z2-9]{5}$'
-             AND id <> $2
-           ORDER BY created_at ASC
-           LIMIT 1`,
-          [phoneIdentityCandidates(legacyUserId), publicId],
-        );
-        const hit = prior.rows[0];
-        if (hit) {
-          recovered = true;
-          publicId = hit.id;
-          profileUsername = typedName || hit.profile_username || hit.id;
-        }
-      }
-    }
-  }
-
   // The first phone an account registers under is its recovery key. A later
   // number (paying with another SIM or for a friend) must not replace it while
-  // the account is subscribed, or the paid window can no longer be found by phone.
+  // the account is subscribed, or the paid window can no longer be matched at restore.
   await pool.query(
     `INSERT INTO users (id, profile_username, legacy_user_id, premium_until_ms, note, updated_at)
      VALUES ($1, $2, NULLIF($3, ''), NULL, '', now())
@@ -248,8 +236,14 @@ export async function registerPublicUser(body: unknown): Promise<RegisterPublicU
     [publicId, profileUsername, legacyUserId, Date.now(), typedName],
   );
 
-  const row = await getUserPremiumRecord(publicId);
-  premiumUntilMs = isPremiumUntilActive(row.premiumUntilMs) ? row.premiumUntilMs : null;
+  const device = await checkDevice(publicId, opts.deviceToken);
+  const deviceMismatch = device === 'mismatch';
+
+  let premiumUntilMs: number | null = null;
+  if (!deviceMismatch) {
+    const row = await getUserPremiumRecord(publicId);
+    premiumUntilMs = isPremiumUntilActive(row.premiumUntilMs) ? row.premiumUntilMs : null;
+  }
   const stored = await pool.query<{ profile_username: string | null }>(
     `SELECT profile_username FROM users WHERE id = $1`,
     [publicId],
@@ -258,9 +252,11 @@ export async function registerPublicUser(body: unknown): Promise<RegisterPublicU
 
   return {
     publicId,
-    recovered,
+    recovered: false,
     premiumUntilMs,
     profileUsername,
+    nameTaken,
+    deviceMismatch,
   };
 }
 
@@ -298,16 +294,30 @@ export async function listUsersForAdmin(): Promise<
     premiumUntilMs: number | null;
     note: string;
     createdAtMs: number;
+    paymentsCount: number;
+    paidTzs: number;
   }[]
 > {
   const pool = getPool();
   if (!pool) {
     throw new HttpError(503, 'DATABASE_URL is not configured', 'NO_DATABASE');
   }
-  const res = await pool.query<UserRow>(
-    `SELECT id, profile_username, legacy_user_id, premium_until_ms, note, created_at, updated_at
-     FROM users
-     ORDER BY created_at DESC`,
+  const { ensurePaymentIntentsTable } = await import('./paymentIntents.js');
+  await ensurePaymentIntentsTable();
+  const res = await pool.query<UserRow & { payments_count: string; paid_tzs: string }>(
+    `SELECT u.id, u.profile_username, u.legacy_user_id, u.premium_until_ms, u.note, u.created_at, u.updated_at,
+            COALESCE(p.cnt, 0)::text AS payments_count,
+            COALESCE(p.paid, 0)::text AS paid_tzs
+     FROM users u
+     LEFT JOIN (
+       SELECT public_id,
+              COUNT(*) FILTER (WHERE activated_at_ms IS NOT NULL) AS cnt,
+              COALESCE(SUM(amount_tzs) FILTER (WHERE activated_at_ms IS NOT NULL), 0) AS paid
+       FROM payment_intents
+       WHERE public_id IS NOT NULL
+       GROUP BY public_id
+     ) p ON p.public_id = u.id
+     ORDER BY u.created_at DESC`,
   );
   return res.rows.map((r) => ({
     id: r.id,
@@ -316,6 +326,8 @@ export async function listUsersForAdmin(): Promise<
     premiumUntilMs: r.premium_until_ms != null ? Number(r.premium_until_ms) : null,
     note: r.note ?? '',
     createdAtMs: timeMs(r.created_at),
+    paymentsCount: Number(r.payments_count) || 0,
+    paidTzs: Number(r.paid_tzs) || 0,
   }));
 }
 
@@ -385,6 +397,11 @@ type PremiumRow = {
   note: string | null;
 };
 
+/**
+ * Rows an admin / payment update may touch. This used to include every account that shares
+ * the phone number, which let one person's paid time leak onto other people. It is now only
+ * the account itself: one account, one device, one subscription.
+ */
 async function samePhonePremiumRows(userId: string): Promise<PremiumRow[]> {
   const pool = getPool();
   if (!pool) return [];
@@ -392,17 +409,7 @@ async function samePhonePremiumRows(userId: string): Promise<PremiumRow[]> {
     `SELECT id, legacy_user_id, premium_until_ms, note FROM users WHERE id = $1`,
     [userId],
   );
-  const row = self.rows[0];
-  if (!row) return [];
-  const candidates = phoneIdentityCandidates(String(row.legacy_user_id ?? ''));
-  if (candidates.length === 0) return [row];
-  const related = await pool.query<PremiumRow>(
-    `SELECT id, legacy_user_id, premium_until_ms, note
-     FROM users
-     WHERE id = $1 OR legacy_user_id = ANY($2::text[])`,
-    [userId, candidates],
-  );
-  return related.rows.length > 0 ? related.rows : [row];
+  return self.rows.length > 0 ? [self.rows[0]!] : [];
 }
 
 /**

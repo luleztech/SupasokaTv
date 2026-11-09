@@ -10,11 +10,24 @@ import {
 import { isPlayableChannelId } from '../../lib/streamUrl';
 import { assertSupportedAppClient, resolvePlaybackForChannel } from '../../services/playbackAccess';
 import { proxyRelayRequest } from '../../services/streamRelay';
-import { registerPublicUser, getUserPremiumRecord, isPremiumUntilActive } from '../../services/userDirectory';
+import {
+  registerPublicUser,
+  getUserPremiumRecord,
+  isPremiumUntilActive,
+  ensurePublicUserRow,
+  isValidPublicUserId,
+} from '../../services/userDirectory';
+import {
+  checkDevice,
+  deviceMayUseAccount,
+  deviceTokenFromRequest,
+} from '../../services/deviceBinding';
+import { checkNameAvailability, restoreAccountByNameAndPhone } from '../../services/accountRestore';
 import { logger } from '../../lib/logger';
 import {
   ensurePaymentIntentsTable,
   getIntent,
+  markIntentVerified,
   updateIntentStatus,
   upsertPendingIntent,
 } from '../../services/paymentIntents';
@@ -128,7 +141,12 @@ publicRouter.get('/playback/:channelId', async (req, res, next) => {
         return;
       }
       if (out.code === 'PREMIUM_REQUIRED') {
-        res.status(403).json({ ok: false, premiumRequired: true, error: 'Premium subscription required' });
+        res.status(403).json({
+          ok: false,
+          premiumRequired: true,
+          deviceMismatch: out.deviceMismatch === true,
+          error: 'Premium subscription required',
+        });
         return;
       }
       res.status(404).json({ ok: false, error: out.code });
@@ -189,16 +207,66 @@ publicRouter.get('/config-meta', async (req, res, next) => {
  *  so updates/reinstalls never orphan a paid subscription onto a brand-new id. */
 publicRouter.post('/register-user', async (req, res, next) => {
   try {
-    const out = await registerPublicUser(req.body);
+    const out = await registerPublicUser(req.body, { deviceToken: deviceTokenFromRequest(req) });
     res.json({
       ok: true,
       publicId: out.publicId,
       recovered: out.recovered,
       premiumUntilMs: out.premiumUntilMs,
       profileUsername: out.profileUsername,
+      nameTaken: out.nameTaken,
+      deviceMismatch: out.deviceMismatch,
       // Lets the handset judge expiry on the server's clock, not its own.
       serverNowMs: Date.now(),
     });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/** Does this name already belong to another account? (Restore starts here.) */
+publicRouter.post('/name-check', async (req, res, next) => {
+  try {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const publicId = String(b.publicId ?? '').trim();
+    if (!isValidPublicUserId(publicId)) {
+      res.status(400).json({ ok: false, error: 'Invalid publicId' });
+      return;
+    }
+    const out = await checkNameAvailability({
+      publicId,
+      name: String(b.name ?? ''),
+      deviceToken: deviceTokenFromRequest(req),
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, status: out.status, activeSubscription: out.activeSubscription });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/**
+ * Restore an existing account with its name + the phone number used before.
+ * Only an account whose own records contain that phone AND which still has an active
+ * subscription is handed over; the restoring device becomes its only device.
+ */
+publicRouter.post('/restore-account', async (req, res, next) => {
+  try {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const out = await restoreAccountByNameAndPhone({
+      publicId: String(b.publicId ?? '').trim(),
+      name: String(b.name ?? ''),
+      phone: String(b.phone ?? ''),
+      deviceToken: deviceTokenFromRequest(req),
+      // Behind Railway's proxy `req.ip` is the proxy; the client is the first forwarded hop.
+      ip: String(req.headers['x-forwarded-for'] ?? req.ip ?? '').split(',')[0]!.trim(),
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    if (out.result === 'throttled') {
+      res.status(429).json({ ok: false, result: 'throttled' });
+      return;
+    }
+    res.json({ ok: true, ...out, serverNowMs: Date.now() });
   } catch (e) {
     next(e);
   }
@@ -208,16 +276,26 @@ publicRouter.post('/register-user', async (req, res, next) => {
 publicRouter.get('/user-premium/:userId', async (req, res, next) => {
   try {
     const userId = String(req.params.userId ?? '').trim();
+    const deviceState = await checkDevice(userId, deviceTokenFromRequest(req));
+    const deviceMismatch = !deviceMayUseAccount(deviceState);
     let out = await getUserPremiumRecord(userId);
-    if (!isPremiumUntilActive(out.premiumUntilMs)) {
+    if (!deviceMismatch && !isPremiumUntilActive(out.premiumUntilMs)) {
       await reconcilePremiumForUser(userId);
       out = await getUserPremiumRecord(userId);
     }
-    const premiumUntilMs = isPremiumUntilActive(out.premiumUntilMs) ? out.premiumUntilMs : null;
+    // A different device never receives this account's subscription.
+    const premiumUntilMs =
+      !deviceMismatch && isPremiumUntilActive(out.premiumUntilMs) ? out.premiumUntilMs : null;
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
-    res.json({ ok: true, premiumUntilMs, userExists: out.userExists, serverNowMs: Date.now() });
+    res.json({
+      ok: true,
+      premiumUntilMs,
+      userExists: out.userExists,
+      deviceMismatch,
+      serverNowMs: Date.now(),
+    });
   } catch (e) {
     next(e);
   }
@@ -283,6 +361,23 @@ async function handleUnifiedPaymentStart(
     if (!parsed) {
       res.status(400).json({ ok: false, error: 'Missing publicId, planId, phone, or amount' });
       return;
+    }
+
+    // Payments are only started by the device that owns the account.
+    if (isValidPublicUserId(parsed.publicId)) {
+      await ensurePublicUserRow(parsed.publicId);
+      const deviceState = await checkDevice(parsed.publicId, deviceTokenFromRequest(req));
+      if (!deviceMayUseAccount(deviceState)) {
+        res.status(403).json({
+          ok: false,
+          deviceMismatch: true,
+          error: {
+            message: 'Akaunti hii inatumika kwenye simu nyingine. Rejesha kwa jina na namba ya simu.',
+            code: 'DEVICE_MISMATCH',
+          },
+        });
+        return;
+      }
     }
 
     const out = await startUnifiedPayment(parsed);
@@ -375,8 +470,10 @@ publicRouter.post('/sonicpesa/webhook', async (req, res, next) => {
     // stayed locked until they happened to re-open the app. A callback we cannot
     // verify is never trusted to prove payment, but when it names an order WE created
     // we still act on it — and confirm the payment with the gateway before unlocking.
+    // Only a callback signed with OUR secret is believed. With no secret configured, or a
+    // bad signature, the callback is just a hint and the gateway is asked directly.
     const secretConfigured = Boolean(process.env.SONICPESA_WEBHOOK_SECRET?.trim());
-    const trustCallback = !secretConfigured || signatureValid;
+    const trustCallback = secretConfigured && signatureValid;
     if (!trustCallback && !tracked) {
       res.status(401).json({ ok: false, error: 'Invalid webhook signature' });
       return;
@@ -429,6 +526,7 @@ publicRouter.post('/sonicpesa/webhook', async (req, res, next) => {
       providerStatus: 'COMPLETED',
       providerPayload: payload,
     });
+    await markIntentVerified(orderId);
 
     const act = await ensurePremiumActivatedForPaidOrder(
       orderId,
@@ -501,7 +599,7 @@ publicRouter.post('/aurax/webhook', async (req, res, next) => {
     // but a callback naming an order we created is confirmed with the gateway instead of
     // being thrown away. A callback for an order we never created is rejected.
     const auraxSecretConfigured = Boolean(process.env.AURAXPAY_WEBHOOK_SECRET?.trim());
-    const auraxTrusted = auraxSecretConfigured ? signatureValid : Boolean(tracked);
+    const auraxTrusted = auraxSecretConfigured && signatureValid;
     if (!tracked && !auraxTrusted) {
       res.status(401).json({ ok: false, error: 'Webhook not verified' });
       return;
@@ -548,6 +646,7 @@ publicRouter.post('/aurax/webhook', async (req, res, next) => {
       providerStatus: 'COMPLETED',
       providerPayload: payload,
     });
+    await markIntentVerified(primaryId);
 
     const act = await ensurePremiumActivatedForPaidOrder(
       primaryId,

@@ -15,6 +15,9 @@ void main() {
   });
 
   testWidgets('Admin shell shows SupaAdmin', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     final store = AdminStore();
     await store.load();
 
@@ -30,5 +33,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('SupaAdmin'), findsOneWidget);
+    expect(find.text('Miamala'), findsWidgets);
   });
 }

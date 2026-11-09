@@ -581,6 +581,8 @@ class UserDto {
     this.premiumUntilMs,
     this.note = '',
     this.createdAtMs,
+    this.paymentsCount = 0,
+    this.paidTzs = 0,
   });
 
   /// Stable id (e.g. `User-xxxxx` from the viewer app).
@@ -593,6 +595,10 @@ class UserDto {
   String note;
   /// Set when loaded from `GET /api/v1/admin/users` (first registration time).
   int? createdAtMs;
+  /// Number of payments that upgraded this user (read-only, from server).
+  int paymentsCount;
+  /// Total TZS that upgraded this user (read-only, from server).
+  int paidTzs;
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -612,6 +618,8 @@ class UserDto {
         premiumUntilMs: parseIntNullable(j['premiumUntilMs']),
         note: j['note'] as String? ?? '',
         createdAtMs: parseIntNullable(j['createdAtMs']),
+        paymentsCount: parseIntNullable(j['paymentsCount']) ?? 0,
+        paidTzs: parseIntNullable(j['paidTzs']) ?? 0,
       );
 
   UserDto copyWith({
@@ -632,6 +640,8 @@ class UserDto {
       premiumUntilMs: clearPremiumUntilMs ? null : (premiumUntilMs ?? this.premiumUntilMs),
       note: note ?? this.note,
       createdAtMs: clearCreatedAtMs ? null : (createdAtMs ?? this.createdAtMs),
+      paymentsCount: paymentsCount,
+      paidTzs: paidTzs,
     );
   }
 

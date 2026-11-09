@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../admin_messenger.dart' show adminFormatError, adminScaffoldMessengerKey;
 import '../config/admin_api_config.dart';
 import '../models/app_config.dart';
+import '../models/payment_txn.dart';
 
 const _prefsKey = 'supaadmin_app_config_v2';
 const _prefsKeyLegacy = 'supaadmin_app_config_v1';
@@ -83,6 +84,15 @@ class AdminStore extends ChangeNotifier {
   Future<void>? _pullInflight;
   bool _savingAppUpdatePolicy = false;
   Timer? _syncRetryTimer;
+  List<PaymentTxn> _payments = const [];
+  PaymentsSummary _paymentsSummary = const PaymentsSummary();
+  int _paymentsTotal = 0;
+  bool _loadingPayments = false;
+  String? _paymentsError;
+  String _paymentsFilter = 'all';
+  String _paymentsQuery = '';
+  final Set<String> _busyPaymentIds = <String>{};
+
   Map<String, int> _paymentHealthSummary = const {};
   List<Map<String, String?>> _paymentHealthRecent = const [];
   List<Map<String, String?>> _paymentDailyRevenue = const [];
@@ -103,6 +113,16 @@ class AdminStore extends ChangeNotifier {
 
   bool get syncingToServer => _syncing;
   bool get savingAppUpdatePolicy => _savingAppUpdatePolicy;
+  List<PaymentTxn> get payments => _payments;
+  PaymentsSummary get paymentsSummary => _paymentsSummary;
+  int get paymentsTotal => _paymentsTotal;
+  bool get loadingPayments => _loadingPayments;
+  String? get paymentsError => _paymentsError;
+  String get paymentsFilter => _paymentsFilter;
+  String get paymentsQuery => _paymentsQuery;
+  bool get paymentsHasMore => _payments.length < _paymentsTotal;
+  bool isPaymentBusy(String orderId) => _busyPaymentIds.contains(orderId);
+
   Map<String, int> get paymentHealthSummary => _paymentHealthSummary;
   List<Map<String, String?>> get paymentHealthRecent => _paymentHealthRecent;
   List<Map<String, String?>> get paymentDailyRevenue => _paymentDailyRevenue;
@@ -601,6 +621,148 @@ class AdminStore extends ChangeNotifier {
       _lastSyncError = 'Could not load from server: $e';
       notifyListeners();
     }
+  }
+
+  Future<Map<String, dynamic>?> _paymentsGet(
+    Map<String, String> query, {
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    final uri = Uri.parse('$resolvedApiBaseUrl/api/v1/admin/payments').replace(
+      queryParameters: {...query, '_': DateTime.now().millisecondsSinceEpoch.toString()},
+    );
+    final res = await http
+        .get(uri, headers: {..._authHeaders(), 'Cache-Control': 'no-cache'})
+        .timeout(timeout);
+    if (res.statusCode == 404) {
+      throw Exception('Backend haijasasishwa: deploy API mpya kwenye Railway (admin/payments).');
+    }
+    if (res.statusCode == 401 || res.statusCode == 403) {
+      throw Exception('Hakuna ruhusa — ingia tena kama admin.');
+    }
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw Exception('Seva ilijibu HTTP ${res.statusCode}');
+    }
+    final decoded = jsonDecode(res.body);
+    return decoded is Map<String, dynamic> ? decoded : null;
+  }
+
+  /// Loads the transactions list. [append] fetches the next page.
+  Future<void> refreshPayments({String? filter, String? query, bool append = false}) async {
+    if (!hasAdminSession) return;
+    if (filter != null) _paymentsFilter = filter;
+    if (query != null) _paymentsQuery = query;
+    _loadingPayments = true;
+    _paymentsError = null;
+    notifyListeners();
+    try {
+      final data = await _paymentsGet({
+        'filter': _paymentsFilter,
+        if (_paymentsQuery.trim().isNotEmpty) 'q': _paymentsQuery.trim(),
+        'limit': '40',
+        'offset': append ? '${_payments.length}' : '0',
+      });
+      if (data == null) throw Exception('Jibu la seva si sahihi');
+      final items = [
+        for (final e in (data['items'] as List<dynamic>? ?? const []))
+          if (e is Map<String, dynamic>) PaymentTxn.fromJson(e),
+      ];
+      _payments = append ? [..._payments, ...items] : items;
+      _paymentsTotal = (data['total'] as num?)?.toInt() ?? _payments.length;
+      final s = data['summary'];
+      if (s is Map<String, dynamic>) _paymentsSummary = PaymentsSummary.fromJson(s);
+    } catch (e) {
+      _paymentsError = adminFormatError(e);
+    } finally {
+      _loadingPayments = false;
+      notifyListeners();
+    }
+  }
+
+  /// Cheap poll used for the nav badge (does not touch the visible list).
+  Future<void> refreshPaymentsBadge() async {
+    if (!hasAdminSession) return;
+    try {
+      final data = await _paymentsGet({'filter': 'attention', 'limit': '1'}, timeout: const Duration(seconds: 12));
+      final s = data?['summary'];
+      if (s is Map<String, dynamic>) {
+        final next = PaymentsSummary.fromJson(s);
+        if (next.attention != _paymentsSummary.attention || next.total != _paymentsSummary.total) {
+          _paymentsSummary = next;
+          notifyListeners();
+        }
+      }
+    } catch (_) {}
+  }
+
+  void _replacePayment(Map<String, dynamic>? raw) {
+    if (raw == null) return;
+    final next = PaymentTxn.fromJson(raw);
+    _payments = [for (final p in _payments) p.orderId == next.orderId ? next : p];
+  }
+
+  Future<({bool ok, String message})> _paymentAction(
+    String orderId,
+    String action,
+    Map<String, dynamic> body,
+    String Function(Map<String, dynamic> data) okMessage,
+  ) async {
+    if (!hasAdminSession) return (ok: false, message: 'Ingia kama admin kwanza');
+    if (_busyPaymentIds.contains(orderId)) return (ok: false, message: 'Tafadhali subiri…');
+    _busyPaymentIds.add(orderId);
+    notifyListeners();
+    try {
+      final uri = Uri.parse(
+        '$resolvedApiBaseUrl/api/v1/admin/payments/${Uri.encodeComponent(orderId)}/$action',
+      );
+      final res = await http
+          .post(uri, headers: _authHeaders(contentType: 'application/json'), body: jsonEncode(body))
+          .timeout(const Duration(seconds: 40));
+      Map<String, dynamic> data = const {};
+      try {
+        final d = jsonDecode(res.body);
+        if (d is Map<String, dynamic>) data = d;
+      } catch (_) {}
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        final err = (data['error'] ?? data['message'] ?? 'HTTP ${res.statusCode}').toString();
+        return (ok: false, message: err);
+      }
+      _replacePayment(data['payment'] as Map<String, dynamic>?);
+      unawaited(refreshPaymentsBadge());
+      unawaited(refreshUsersFromServer());
+      return (ok: true, message: okMessage(data));
+    } catch (e) {
+      return (ok: false, message: adminFormatError(e));
+    } finally {
+      _busyPaymentIds.remove(orderId);
+      notifyListeners();
+    }
+  }
+
+  Future<({bool ok, String message})> approvePayment(String orderId, {String note = ''}) {
+    return _paymentAction(orderId, 'approve', {'note': note}, (d) {
+      final until = (d['premiumUntilMs'] as num?)?.toInt();
+      final already = d['alreadyUnlocked'] == true;
+      if (already) return 'Mteja alikuwa tayari amefunguliwa';
+      if (until == null) return 'Mteja amepandishwa daraja';
+      final dt = DateTime.fromMillisecondsSinceEpoch(until);
+      String two(int n) => n.toString().padLeft(2, '0');
+      return 'Mteja amepandishwa hadi ${two(dt.day)}.${two(dt.month)}.${dt.year} ${two(dt.hour)}:${two(dt.minute)}';
+    });
+  }
+
+  Future<({bool ok, String message})> rejectPayment(String orderId, {String reason = ''}) {
+    return _paymentAction(orderId, 'reject', {'reason': reason}, (_) => 'Muamala umekataliwa');
+  }
+
+  /// Re-checks the order with SonicPesa right now.
+  Future<({bool ok, String message})> recheckPayment(String orderId) {
+    return _paymentAction(orderId, 'refresh', const {}, (d) {
+      final p = d['payment'];
+      final unlocked = p is Map<String, dynamic> && p['unlocked'] == true;
+      final gw = (d['gatewayStatus'] ?? '').toString();
+      if (unlocked) return 'Imethibitishwa na SonicPesa — mteja amefunguliwa';
+      return 'SonicPesa: ${gw.isEmpty ? 'bado haijathibitika' : gw}';
+    });
   }
 
   Future<void> refreshUsersFromServer() => pullConfigFromServer();

@@ -17,11 +17,13 @@ class SubscriptionStore {
   static const _kServerOffsetMs = 'supasoka_server_clock_offset_ms';
 
   /// Keeps Akaunti / Malipo in sync without prop drilling.
-  static final ValueNotifier<DateTime?> premiumUntilNotifier = ValueNotifier<DateTime?>(null);
+  static final ValueNotifier<DateTime?> premiumUntilNotifier =
+      ValueNotifier<DateTime?>(null);
 
   static Timer? _localExpiryTimer;
   static Future<void>? _inflightSync;
   static DateTime? _lastSyncAttemptAt;
+
   /// Keeps a just-confirmed unlock if the premium read is a moment behind the payment.
   static DateTime? _trustedGrantAt;
   static const _minSyncInterval = Duration(seconds: 45);
@@ -40,7 +42,8 @@ class SubscriptionStore {
     _offsetLoaded = true;
   }
 
-  static int _nowMs() => DateTime.now().millisecondsSinceEpoch + _serverOffsetMs;
+  static int _nowMs() =>
+      DateTime.now().millisecondsSinceEpoch + _serverOffsetMs;
 
   static Future<void> _learnServerTime(Object? serverNowMs) async {
     final raw = serverNowMs is num ? serverNowMs.toInt() : null;
@@ -132,7 +135,8 @@ class SubscriptionStore {
     final end = DateTime.fromMillisecondsSinceEpoch(premiumUntilMs);
     // Allow small handset clock skew vs server-authoritative expiry.
     await _ensureOffsetLoaded();
-    if (premiumUntilMs <= _nowMs() - const Duration(minutes: 5).inMilliseconds) {
+    if (premiumUntilMs <=
+        _nowMs() - const Duration(minutes: 5).inMilliseconds) {
       await clearLocalPremium();
       return;
     }
@@ -190,33 +194,50 @@ class SubscriptionStore {
     final uri = Uri.parse('$origin/api/v1/public/user-premium/$userId');
 
     try {
-      final res = await http.get(uri, headers: const {
-        'Cache-Control': 'no-cache',
-        'Accept': 'application/json',
-      }).timeout(_syncTimeout);
+      final res = await http
+          .get(
+            uri,
+            headers: {
+              'Cache-Control': 'no-cache',
+              'Accept': 'application/json',
+              ...await UserIdentity.deviceHeaders(),
+            },
+          )
+          .timeout(_syncTimeout);
 
       if (res.statusCode != 200) return;
 
       final j = jsonDecode(res.body) as Map<String, dynamic>;
       if (j['ok'] != true) return;
       await _learnServerTime(j['serverNowMs']);
+      // This account is bound to another handset: nothing is granted here.
+      UserIdentity.deviceMismatchNotifier.value = j['deviceMismatch'] == true;
+      if (j['deviceMismatch'] == true) {
+        _trustedGrantAt = null;
+        invalidatePlaybackCache();
+        await clearLocalPremium();
+        return;
+      }
 
       final rawUntil = j['premiumUntilMs'];
       final premiumUntilMs = rawUntil is int
           ? rawUntil
           : rawUntil is num
-              ? rawUntil.toInt()
-              : null;
+          ? rawUntil.toInt()
+          : null;
 
       if (premiumUntilMs != null && _isActiveMs(premiumUntilMs)) {
         final previousMs = premiumUntilNotifier.value?.millisecondsSinceEpoch;
         final justUnlocked = !isPremiumActiveLocal();
         final p = await SharedPreferences.getInstance();
         await p.setInt(_kUntilMs, premiumUntilMs);
-        premiumUntilNotifier.value = DateTime.fromMillisecondsSinceEpoch(premiumUntilMs);
+        premiumUntilNotifier.value = DateTime.fromMillisecondsSinceEpoch(
+          premiumUntilMs,
+        );
         _scheduleLocalExpiry(premiumUntilMs);
         _trustedGrantAt = null;
-        if (justUnlocked || previousMs != premiumUntilMs) invalidatePlaybackCache();
+        if (justUnlocked || previousMs != premiumUntilMs)
+          invalidatePlaybackCache();
         return;
       }
 
@@ -236,7 +257,9 @@ class SubscriptionStore {
         if (recoveredMs != null && _isActiveMs(recoveredMs)) {
           final p = await SharedPreferences.getInstance();
           await p.setInt(_kUntilMs, recoveredMs);
-          premiumUntilNotifier.value = DateTime.fromMillisecondsSinceEpoch(recoveredMs);
+          premiumUntilNotifier.value = DateTime.fromMillisecondsSinceEpoch(
+            recoveredMs,
+          );
           _scheduleLocalExpiry(recoveredMs);
           _trustedGrantAt = null;
           invalidatePlaybackCache();

@@ -10,10 +10,8 @@ import { clearAllExpiredPremiumInDatabase } from './userDirectory';
 import { logger } from '../lib/logger';
 
 /**
- * "No verified payment" must mean none at all: not on this account, not on any
- * phone the account is registered under (a paid order unlocks every id on that
- * number), and no live admin grant. Matching only `pi.public_id` revoked paying
- * customers whose subscription had been shared onto a second id.
+ * "No verified payment" means: no confirmed order placed by this very account and no live
+ * admin grant. A phone number no longer lends payments from other accounts.
  */
 const NO_VERIFIED_PAYMENT_SQL = `
   COALESCE(u.note, '') NOT LIKE '%premium_admin_grant:%'
@@ -23,13 +21,6 @@ const NO_VERIFIED_PAYMENT_SQL = `
     WHERE pi.activated_at_ms IS NOT NULL
       AND (
         pi.public_id = u.id
-        OR (
-          NULLIF(TRIM(COALESCE(u.legacy_user_id, '')), '') IS NOT NULL
-          AND (
-            pi.buyer_phone = u.legacy_user_id
-            OR pi.public_id IN (SELECT o.id FROM users o WHERE o.legacy_user_id = u.legacy_user_id)
-          )
-        )
       )
   )`;
 

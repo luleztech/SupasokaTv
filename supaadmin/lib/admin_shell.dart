@@ -1,14 +1,19 @@
+import 'dart:async';
+
 import 'package:animations/animations.dart';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import 'screens/carousel_screen.dart';
 import 'screens/channels_screen.dart';
 import 'screens/dashboard_screen.dart';
 import 'screens/live_matches_screen.dart';
 import 'screens/notifications_screen.dart';
+import 'screens/payments_screen.dart';
 import 'screens/pricing_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/users_screen.dart';
+import 'store/admin_store.dart';
 
 class AdminShell extends StatefulWidget {
   const AdminShell({super.key});
@@ -21,6 +26,10 @@ class _AdminShellState extends State<AdminShell> {
   int _index = 0;
   int _prevIndex = 0;
   bool _railExtended = true;
+  Timer? _badgeTimer;
+
+  /// Index of the Miamala (transactions) tab.
+  static const _kPaymentsIndex = 1;
 
   static const _kWideBreakpoint = 960.0;
   static const _kNavAnim = Duration(milliseconds: 320);
@@ -28,6 +37,7 @@ class _AdminShellState extends State<AdminShell> {
 
   static const _destinations = [
     _Nav(Icons.dashboard_outlined, Icons.dashboard_rounded, 'Overview'),
+    _Nav(Icons.receipt_long_outlined, Icons.receipt_long_rounded, 'Miamala'),
     _Nav(Icons.tv_outlined, Icons.tv_rounded, 'Channels'),
     _Nav(Icons.view_carousel_outlined, Icons.view_carousel_rounded, 'Carousel'),
     _Nav(Icons.payments_outlined, Icons.payments_rounded, 'Pricing'),
@@ -36,6 +46,25 @@ class _AdminShellState extends State<AdminShell> {
     _Nav(Icons.notifications_outlined, Icons.notifications_rounded, 'Push'),
     _Nav(Icons.settings_outlined, Icons.settings_rounded, 'Mpangilio'),
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) context.read<AdminStore>().refreshPaymentsBadge();
+    });
+    _badgeTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted && _index != _kPaymentsIndex) {
+        context.read<AdminStore>().refreshPaymentsBadge();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _badgeTimer?.cancel();
+    super.dispose();
+  }
 
   void _selectNav(int i) {
     setState(() {
@@ -50,8 +79,12 @@ class _AdminShellState extends State<AdminShell> {
     final wide = size.width >= _kWideBreakpoint;
     final showLabels = size.width >= 520;
 
+    final attention = context.select<AdminStore, int>((s) => s.paymentsSummary.attention);
+    final badges = <int, int>{_kPaymentsIndex: attention};
+
     final body = [
       const DashboardScreen(),
+      const PaymentsScreen(),
       const ChannelsScreen(),
       const CarouselScreen(),
       const PricingScreen(),
@@ -86,6 +119,7 @@ class _AdminShellState extends State<AdminShell> {
       selectedIndex: _index,
       onDestinationSelected: _selectNav,
       destinations: _destinations,
+      badges: badges,
       onToggleExtended: wide
           ? () => setState(() => _railExtended = !_railExtended)
           : null,
@@ -126,6 +160,7 @@ class _AdminShellState extends State<AdminShell> {
           : _GlassBottomNav(
               selectedIndex: _index,
               destinations: _destinations,
+              badges: badges,
               onSelected: _selectNav,
             ),
     );
@@ -139,6 +174,7 @@ class _SideRail extends StatelessWidget {
     required this.selectedIndex,
     required this.onDestinationSelected,
     required this.destinations,
+    this.badges = const {},
     this.onToggleExtended,
   });
 
@@ -147,6 +183,7 @@ class _SideRail extends StatelessWidget {
   final int selectedIndex;
   final ValueChanged<int> onDestinationSelected;
   final List<_Nav> destinations;
+  final Map<int, int> badges;
   final VoidCallback? onToggleExtended;
 
   @override
@@ -250,17 +287,27 @@ class _SideRail extends StatelessWidget {
             ),
           ),
           destinations: [
-            for (final d in destinations)
+            for (var i = 0; i < destinations.length; i++)
               NavigationRailDestination(
-                icon: Icon(d.outlined),
-                selectedIcon: Icon(d.filled, color: Colors.white),
-                label: Text(d.label),
+                icon: _badged(Icon(destinations[i].outlined), badges[i] ?? 0),
+                selectedIcon: _badged(Icon(destinations[i].filled, color: Colors.white), badges[i] ?? 0),
+                label: Text(destinations[i].label),
               ),
           ],
         ),
       ),
     );
   }
+}
+
+Widget _badged(Widget icon, int count) {
+  if (count <= 0) return icon;
+  return Badge(
+    label: Text(count > 99 ? '99+' : '$count'),
+    backgroundColor: const Color(0xFFFFB020),
+    textColor: Colors.black,
+    child: icon,
+  );
 }
 
 class _Nav {
@@ -275,11 +322,13 @@ class _GlassBottomNav extends StatelessWidget {
     required this.selectedIndex,
     required this.destinations,
     required this.onSelected,
+    this.badges = const {},
   });
 
   final int selectedIndex;
   final List<_Nav> destinations;
   final ValueChanged<int> onSelected;
+  final Map<int, int> badges;
 
   @override
   Widget build(BuildContext context) {
@@ -334,7 +383,7 @@ class _GlassBottomNav extends StatelessWidget {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(active ? d.filled : d.outlined, size: 20, color: active ? Colors.white : Colors.white70),
+                      _badged(Icon(active ? d.filled : d.outlined, size: 20, color: active ? Colors.white : Colors.white70), badges[i] ?? 0),
                       if (active) ...[
                         const SizedBox(width: 7),
                         Text(

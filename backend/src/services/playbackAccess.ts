@@ -8,6 +8,7 @@ import {
   fetchAppUpdateSettings,
   readClientAppIdentity,
 } from './appUpdatePolicy';
+import { checkDevice, deviceMayUseAccount, DEVICE_HEADER } from './deviceBinding';
 import { ensurePublicUserRow, getUserPremiumRecord, isValidPublicUserId, isPremiumUntilActive } from './userDirectory';
 import { reconcilePremiumForUser } from './unifiedPayments';
 
@@ -28,6 +29,7 @@ export type PlaybackResolveResult =
       code: 'UPDATE_REQUIRED' | 'PREMIUM_REQUIRED' | 'CHANNEL_NOT_FOUND' | 'CHANNEL_DISABLED';
       updateRequired?: boolean;
       premiumRequired?: boolean;
+      deviceMismatch?: boolean;
     };
 
 function isPremiumActive(premiumUntilMs: number | null): boolean {
@@ -97,6 +99,13 @@ export async function resolvePlaybackForChannel(
     }
     if (isValidPublicUserId(trimmedUser)) {
       await ensurePublicUserRow(trimmedUser);
+    }
+    // One account, one device: a premium account only plays on the device that owns it.
+    const rawDevice = req.headers[DEVICE_HEADER];
+    const deviceToken = Array.isArray(rawDevice) ? String(rawDevice[0] ?? '') : String(rawDevice ?? '');
+    const deviceState = await checkDevice(trimmedUser, deviceToken);
+    if (!deviceMayUseAccount(deviceState)) {
+      return { ok: false, code: 'PREMIUM_REQUIRED', premiumRequired: true, deviceMismatch: true };
     }
     const premium = await getUserPremiumRecord(trimmedUser);
     if (!isPremiumActive(premium.premiumUntilMs)) {

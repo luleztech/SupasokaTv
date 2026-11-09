@@ -8,12 +8,7 @@ import 'package:supasoka/player/stream_url_utils.dart';
 import 'package:supasoka/services/app_update_service.dart';
 import 'package:supasoka/services/user_identity.dart';
 
-enum PlaybackResolveCode {
-  ok,
-  updateRequired,
-  premiumRequired,
-  unavailable,
-}
+enum PlaybackResolveCode { ok, updateRequired, premiumRequired, unavailable }
 
 class ApiPlaybackSession {
   const ApiPlaybackSession({
@@ -31,6 +26,7 @@ class ApiPlaybackSession {
   final String clearKeyKidKey;
   final String licenseUrl;
   final bool free;
+
   /// Preferred audio track: `sw` (Swahili) | `en` (English).
   final String audioLanguage;
   final Map<String, String> playbackHeaders;
@@ -38,8 +34,14 @@ class ApiPlaybackSession {
 
 String normalizePlaybackAudioLanguage(String? raw) {
   final r = (raw ?? 'sw').toLowerCase().trim();
-  if (r == 'en' || r.startsWith('en-') || r == 'english' || r == 'eng') return 'en';
-  if (r == 'sw' || r.startsWith('sw-') || r == 'swahili' || r == 'kiswahili' || r == 'swa') return 'sw';
+  if (r == 'en' || r.startsWith('en-') || r == 'english' || r == 'eng')
+    return 'en';
+  if (r == 'sw' ||
+      r.startsWith('sw-') ||
+      r == 'swahili' ||
+      r == 'kiswahili' ||
+      r == 'swa')
+    return 'sw';
   return 'sw';
 }
 
@@ -64,7 +66,10 @@ ApiPlaybackSession sessionWithResolvedAudioLanguage(
     clearKeyKidKey: session.clearKeyKidKey,
     licenseUrl: session.licenseUrl,
     free: session.free,
-    audioLanguage: resolvePlaybackAudioLanguage(session: session, channel: channel),
+    audioLanguage: resolvePlaybackAudioLanguage(
+      session: session,
+      channel: channel,
+    ),
     playbackHeaders: session.playbackHeaders,
   );
 }
@@ -144,7 +149,10 @@ class PlaybackResolveResult {
       const PlaybackResolveResult._(code: PlaybackResolveCode.premiumRequired);
 
   factory PlaybackResolveResult.unavailable({bool transient = false}) =>
-      PlaybackResolveResult._(code: PlaybackResolveCode.unavailable, transient: transient);
+      PlaybackResolveResult._(
+        code: PlaybackResolveCode.unavailable,
+        transient: transient,
+      );
 }
 
 Future<Map<String, String>> _versionHeaders() async {
@@ -156,6 +164,7 @@ Future<Map<String, String>> _versionHeaders() async {
     'X-App-Version': params['appVersion'] ?? '',
     'X-Supasoka-Build': params['appBuild'] ?? '',
     'X-Supasoka-Version': params['appVersion'] ?? '',
+    ...await UserIdentity.deviceHeaders(),
   };
 }
 
@@ -163,13 +172,15 @@ Future<Map<String, String>> _versionHeaders() async {
 /// Results are cached so repeat opens feel instant (stale-while-revalidate).
 const _playbackCacheTtl = Duration(minutes: 5);
 
-final Map<int, ({ApiPlaybackSession session, DateTime fetchedAt})> _playbackCache = {};
+final Map<int, ({ApiPlaybackSession session, DateTime fetchedAt})>
+_playbackCache = {};
 
 /// Instant read — no await. Used for one-tap channel open.
 ApiPlaybackSession? peekCachedPlayback(int channelId) {
   final cached = _playbackCache[channelId];
   if (cached == null) return null;
-  if (DateTime.now().difference(cached.fetchedAt) >= _playbackCacheTtl) return null;
+  if (DateTime.now().difference(cached.fetchedAt) >= _playbackCacheTtl)
+    return null;
   return cached.session;
 }
 
@@ -218,7 +229,10 @@ void invalidatePlaybackCache([int? channelId]) {
 /// One slow or dropped request (cold server, weak mobile data) must not look like
 /// "no stream": retry once, with a longer wait, before giving up.
 Future<PlaybackResolveResult> _fetchChannelPlayback(int channelId) async {
-  final first = await _fetchChannelPlaybackOnce(channelId, const Duration(seconds: 8));
+  final first = await _fetchChannelPlaybackOnce(
+    channelId,
+    const Duration(seconds: 8),
+  );
   if (first.code == PlaybackResolveCode.unavailable && first.transient) {
     await Future<void>.delayed(const Duration(milliseconds: 500));
     return _fetchChannelPlaybackOnce(channelId, const Duration(seconds: 12));
@@ -226,7 +240,10 @@ Future<PlaybackResolveResult> _fetchChannelPlayback(int channelId) async {
   return first;
 }
 
-Future<PlaybackResolveResult> _fetchChannelPlaybackOnce(int channelId, Duration timeout) async {
+Future<PlaybackResolveResult> _fetchChannelPlaybackOnce(
+  int channelId,
+  Duration timeout,
+) async {
   final base = apiConfigUrl.trim();
   if (base.isEmpty) return PlaybackResolveResult.unavailable();
 
@@ -258,6 +275,9 @@ Future<PlaybackResolveResult> _fetchChannelPlaybackOnce(int channelId, Duration 
     }
     if (res.statusCode == 403 && j?['premiumRequired'] == true) {
       _playbackCache.remove(channelId);
+      if (j?['deviceMismatch'] == true) {
+        UserIdentity.deviceMismatchNotifier.value = true;
+      }
       return PlaybackResolveResult.premiumRequired();
     }
     if (res.statusCode != 200 || j == null || j['ok'] != true) {
@@ -281,7 +301,9 @@ Future<PlaybackResolveResult> _fetchChannelPlaybackOnce(int channelId, Duration 
         clearKeyKidKey: (j['clearKeyKidKey'] ?? '').toString(),
         licenseUrl: (j['licenseUrl'] ?? '').toString(),
         free: j['free'] is bool ? j['free'] as bool : true,
-        audioLanguage: normalizePlaybackAudioLanguage(j['audioLanguage']?.toString()),
+        audioLanguage: normalizePlaybackAudioLanguage(
+          j['audioLanguage']?.toString(),
+        ),
         playbackHeaders: _playbackHeadersFromJson(j['playbackHeaders']),
       ),
     );
@@ -329,6 +351,7 @@ Future<void> warmPlaybackCache(
       } catch (_) {}
     }
   }
+
   final workers = List<Future<void>>.generate(
     concurrency.clamp(1, pending.length),
     (_) => worker(),
@@ -339,7 +362,10 @@ Future<void> warmPlaybackCache(
 Future<void> _refreshPlaybackCacheEntry(int channelId) async {
   final result = await _fetchChannelPlayback(channelId);
   if (result.code == PlaybackResolveCode.ok && result.session != null) {
-    _playbackCache[channelId] = (session: result.session!, fetchedAt: DateTime.now());
+    _playbackCache[channelId] = (
+      session: result.session!,
+      fetchedAt: DateTime.now(),
+    );
   } else {
     _playbackCache.remove(channelId);
   }

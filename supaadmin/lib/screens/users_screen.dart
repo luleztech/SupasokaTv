@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../admin_messenger.dart';
@@ -6,6 +7,7 @@ import '../models/app_config.dart';
 import '../store/admin_store.dart';
 import '../widgets/admin_page_header.dart';
 import '../widgets/stagger_entrance.dart';
+import 'payments_screen.dart' show formatTzs;
 import '../widgets/user_manage_sheet.dart';
 
 enum _UserFilter { all, premium, expired, free }
@@ -355,6 +357,51 @@ class _FilterChip extends StatelessWidget {
   }
 }
 
+class _CopyTag extends StatelessWidget {
+  const _CopyTag({required this.icon, required this.text, required this.label});
+  final IconData icon;
+  final String text;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: () async {
+        await Clipboard.setData(ClipboardData(text: text));
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(
+              behavior: SnackBarBehavior.floating,
+              backgroundColor: const Color(0xFF14532D),
+              content: Text('$label imenakiliwa', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+            ),
+          );
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(10),
+          color: Colors.white.withValues(alpha: 0.06),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13, color: Colors.white60),
+            const SizedBox(width: 5),
+            Flexible(child: Text(text, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600))),
+            const SizedBox(width: 5),
+            const Icon(Icons.copy_rounded, size: 11, color: Colors.white38),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _UserCard extends StatelessWidget {
   const _UserCard({
     required this.user,
@@ -375,6 +422,11 @@ class _UserCard extends StatelessWidget {
   final VoidCallback onManage;
   final VoidCallback onDelete;
   final VoidCallback onRemindExpired;
+
+  bool get _hasName {
+    final n = user.username.trim();
+    return n.isNotEmpty && n != user.id;
+  }
 
   String _expiryLine(UserDto u) {
     if (u.premiumUntilMs == null) return 'Premium: —';
@@ -408,7 +460,7 @@ class _UserCard extends StatelessWidget {
                 radius: 26,
                 backgroundColor: cs.primary.withValues(alpha: 0.2),
                 child: Text(
-                  user.username.isNotEmpty ? user.username[0].toUpperCase() : '?',
+                  _hasName ? user.username[0].toUpperCase() : '?',
                   style: TextStyle(
                     fontWeight: FontWeight.w800,
                     color: cs.primary,
@@ -422,19 +474,30 @@ class _UserCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      user.username,
-                      style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+                      _hasName ? user.username : 'Bila jina',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 16,
+                        color: _hasName ? null : Colors.white54,
+                      ),
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      user.id,
-                      style: TextStyle(color: Colors.white.withValues(alpha: 0.45), fontSize: 12),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        _CopyTag(icon: Icons.fingerprint_rounded, text: user.id, label: 'ID'),
+                        if (user.userNumber != null && user.userNumber!.isNotEmpty)
+                          _CopyTag(icon: Icons.phone_rounded, text: user.userNumber!, label: 'Namba'),
+                      ],
                     ),
-                    if (user.userNumber != null && user.userNumber!.isNotEmpty) ...[
-                      const SizedBox(height: 4),
+                    if (user.paymentsCount > 0) ...[
+                      const SizedBox(height: 6),
                       Text(
-                        'Namba: ${user.userNumber}',
-                        style: TextStyle(color: Colors.white.withValues(alpha: 0.35), fontSize: 11),
+                        'Amelipa mara ${user.paymentsCount} - TZS ${formatTzs(user.paidTzs)}',
+                        style: const TextStyle(color: Color(0xFF2ECC71), fontSize: 11.5, fontWeight: FontWeight.w700),
                       ),
                     ],
                     if (joinedLabel != null) ...[

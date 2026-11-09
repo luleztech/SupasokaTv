@@ -182,63 +182,82 @@ export function extractSonicOrderId(sonicData: Record<string, unknown>): string 
   return String(row.order_id ?? row.orderId ?? sonicData.order_id ?? sonicData.orderId ?? '').trim();
 }
 
+/**
+ * Words that describe the API CALL ("the request worked"), not the payment. A
+ * pending order answers `{ status: 'success', resultcode: '000', data: [{ payment_status:
+ * 'PENDING' }] }` — reading that top-level word as "paid" unlocked channels for users
+ * who had only tried to pay.
+ */
+const SONIC_API_CALL_WORDS = new Set(['SUCCESS', 'OK', 'TRUE', '1', 'ERROR', 'FALSE', '0']);
+
+/**
+ * The PAYMENT state of an order. Only fields that belong to the payment are read. A
+ * top-level `status` counts only when the body has no payment row and the word is
+ * not a generic "call succeeded" word.
+ */
 export function extractSonicPaymentStatus(statusData: Record<string, unknown>): string {
   const d = statusData.data;
   const nest = Array.isArray(d) ? d[0] : d && typeof d === 'object' ? d : null;
   const nestObj = nest && typeof nest === 'object' ? (nest as Record<string, unknown>) : null;
-  const candidates = [
+  const pick = (candidates: unknown[]): string => {
+    for (const c of candidates) {
+      if (c != null && typeof c !== 'object') {
+        const s = String(c).toUpperCase().trim();
+        if (s) return s;
+      }
+    }
+    return '';
+  };
+
+  const fromRow = pick([
     nestObj?.payment_status,
     nestObj?.paymentStatus,
     nestObj?.transaction_status,
     nestObj?.transactionStatus,
     nestObj?.order_status,
     nestObj?.orderStatus,
-    nestObj?.status,
+  ]);
+  if (fromRow) return fromRow;
+
+  const fromTop = pick([
     statusData.payment_status,
     statusData.paymentStatus,
     statusData.transaction_status,
     statusData.transactionStatus,
-    statusData.status,
-  ];
-  for (const c of candidates) {
-    if (c != null && typeof c !== 'object') {
-      const s = String(c).toUpperCase().trim();
-      if (s) return s;
-    }
+    statusData.order_status,
+    statusData.orderStatus,
+  ]);
+  if (fromTop) return fromTop;
+
+  // A row-level generic `status` is still the order's own state.
+  const rowStatus = pick([nestObj?.status]);
+  if (rowStatus && !SONIC_API_CALL_WORDS.has(rowStatus)) return rowStatus;
+  if (rowStatus === 'SUCCESS' && nestObj && (nestObj.order_id != null || nestObj.orderId != null)) {
+    // Some gateways label a settled order's own row `success`.
+    return 'SUCCESS';
+  }
+
+  // No payment row at all: a flat body whose `status` is a real payment word.
+  if (!nestObj) {
+    const flat = pick([statusData.status]);
+    if (flat && !SONIC_API_CALL_WORDS.has(flat)) return flat;
   }
   return '';
 }
 
+/** A payment state that means the money arrived. Generic words (OK, TRUE, 1) never qualify. */
 export function isSonicPaymentCompleted(rawUpper: string): boolean {
   if (!rawUpper) return false;
-  const u = String(rawUpper).toUpperCase().trim();
-  if (SONIC_PAID_STATUSES.has(u)) return true;
-  const lower = u.toLowerCase();
-  return lower === 'successful' || lower === 'ok' || lower === 'true' || lower === '1';
+  return SONIC_PAID_STATUSES.has(String(rawUpper).toUpperCase().trim());
 }
 
-/** True when Sonic status API / webhook body indicates paid even if status string is non-standard. */
+/**
+ * Paid only when the order's own payment state says so. `success: true`, result code
+ * 000 and a top-level "success" describe the API call and are deliberately ignored.
+ */
 export function isSonicRawPaymentCompleted(data: Record<string, unknown>): boolean {
-  const ps = extractSonicPaymentStatus(data);
-  if (isSonicPaymentCompleted(ps)) return true;
-  if (data.success === true) return true;
-  const rc = String(data.resultcode ?? data.result_code ?? data.code ?? '').trim();
-  if (rc === '000' || rc === '0') {
-    const st = String(data.status ?? '').toLowerCase().trim();
-    if (st === 'success' || st === 'ok' || st === 'completed' || st === 'paid') return true;
-  }
-  const nest = data.data;
-  if (nest && typeof nest === 'object') {
-    const row = Array.isArray(nest) && nest.length > 0 && typeof nest[0] === 'object'
-      ? (nest[0] as Record<string, unknown>)
-      : (nest as Record<string, unknown>);
-    if (row.success === true) return true;
-    const nestedPs = extractSonicPaymentStatus({ data: row, status: row.status, payment_status: row.payment_status });
-    if (isSonicPaymentCompleted(nestedPs)) return true;
-  }
-  return false;
+  return isSonicPaymentCompleted(extractSonicPaymentStatus(data));
 }
-
 /**
  * SonicPesa requires the international 255XXXXXXXXX MSISDN for every supported
  * Tanzanian wallet. Keeping one canonical format prevents 061 HaloPesa and 079
@@ -693,14 +712,14 @@ export function extractSonicWebhookPaid(payload: Record<string, unknown>): {
       '',
   ).trim();
 
-  const st = String(nest?.status ?? nest?.payment_status ?? nest?.paymentStatus ?? payload.status ?? '')
-    .toUpperCase()
-    .trim();
+  // Payment-level fields only. A bare top-level "success" (or result code 000 with a
+  // "success" message) only says the callback itself was well formed.
+  const st = extractSonicPaymentStatus(payload);
   const ev = String(payload.event ?? payload.type ?? '')
     .toLowerCase()
     .trim();
-  let paid = SONIC_PAID_STATUSES.has(st) || isSonicRawPaymentCompleted(payload);
-  if (!paid && ev) {
+  let paid = isSonicPaymentCompleted(st);
+  if (!paid && !st && ev) {
     paid =
       ev === 'payment.success' ||
       ev === 'payment.completed' ||
@@ -710,19 +729,6 @@ export function extractSonicWebhookPaid(payload: Record<string, unknown>): {
       ev === 'order.completed' ||
       ev === 'invoice.paid' ||
       ev === 'charge.succeeded' ||
-      ev === 'transaction.success' ||
-      ev.endsWith('.success') ||
-      ev.endsWith('.completed') ||
-      ev.endsWith('.paid');
-  }
-  if (!paid) {
-    const rc = String(
-      payload.resultcode ?? payload.result_code ?? nest?.resultcode ?? nest?.result_code ?? '',
-    ).trim();
-    const msg = String(payload.message ?? nest?.message ?? '').toLowerCase();
-    if ((rc === '000' || rc === '0') && (msg.includes('success') || msg.includes('paid') || msg.includes('complete'))) {
-      paid = true;
-    }
-  }
-  return { orderId: orderId || null, paid };
+      ev === 'transaction.success';
+  }  return { orderId: orderId || null, paid };
 }

@@ -157,6 +157,20 @@ export function inferDurationMsFromMalipoRow(row: MalipoPlanRow): number {
   return 30 * MS_DAY;
 }
 
+/**
+ * Listed price of a plan in TZS, or null when the plan is unknown / has no readable price.
+ * Used to refuse a checkout whose amount is lower than the package it claims to buy.
+ */
+export async function planPriceTzs(planId: string): Promise<number | null> {
+  const pool = getPool();
+  const id = String(planId ?? '').trim();
+  if (!pool || !id) return null;
+  const res = await pool.query<{ amount: string }>(`SELECT amount FROM malipo_plans WHERE id = $1`, [id]);
+  const row = res.rows[0];
+  if (!row) return null;
+  return parseLargestIntFromMoneyText(row.amount);
+}
+
 async function resolvePlanDurationMs(pool: Pool, planId: string): Promise<number> {
   const trimmed = planId.trim();
 
@@ -250,21 +264,8 @@ export async function activatePremiumForUser(args: {
     throw new HttpError(400, 'Invalid user id', 'BAD_PUBLIC_ID');
   }
 
-  // Never move an active subscription onto a brand-new id when phone already maps to one.
-  // An id that is itself subscribed stays where it is: the renewal must land on the id
-  // the handset is reading, not on whichever account shares the number.
-  if (phone) {
-    const { findCanonicalUserByPhone, getUserPremiumRecord, isPremiumUntilActive } = await import(
-      './userDirectory.js'
-    );
-    const own = await getUserPremiumRecord(publicId);
-    if (!(own.userExists && isPremiumUntilActive(own.premiumUntilMs))) {
-      const canonical = await findCanonicalUserByPhone(phone);
-      if (canonical && isPremiumUntilActive(canonical.premiumUntilMs) && canonical.id) {
-        publicId = canonical.id;
-      }
-    }
-  }
+  // The payment lands on the account that paid. It is never moved onto another account
+  // because a phone number matches — one account, one device.
 
   const planId = String(args.planId ?? '').trim();
   if (!planId) {

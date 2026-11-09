@@ -2,6 +2,7 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:supasoka/services/user_identity.dart';
 
 const kDefaultPlayStoreUrl =
     'https://play.google.com/store/apps/details?id=com.ayubu.supasoka';
@@ -76,7 +77,9 @@ int _asInt(dynamic v) {
 }
 
 /// Uses server-computed [updateRequired] when present; falls back locally for old APIs.
-Future<AppUpdateStatus> evaluateAppUpdateFromConfig(Map<String, dynamic> j) async {
+Future<AppUpdateStatus> evaluateAppUpdateFromConfig(
+  Map<String, dynamic> j,
+) async {
   final info = await PackageInfo.fromPlatform();
   final currentVersion = info.version;
   final currentBuild = int.tryParse(info.buildNumber) ?? 0;
@@ -85,23 +88,27 @@ Future<AppUpdateStatus> evaluateAppUpdateFromConfig(Map<String, dynamic> j) asyn
   final minVersion = (j['minVersion'] as String?)?.trim().isNotEmpty == true
       ? (j['minVersion'] as String).trim()
       : (appUpdate?['minVersion'] as String?)?.trim() ??
-          (j['minAndroidVersion'] as String?)?.trim() ??
-          '';
-  final latestVersion = (j['latestVersion'] as String?)?.trim().isNotEmpty == true
+            (j['minAndroidVersion'] as String?)?.trim() ??
+            '';
+  final latestVersion =
+      (j['latestVersion'] as String?)?.trim().isNotEmpty == true
       ? (j['latestVersion'] as String).trim()
       : (appUpdate?['latestVersion'] as String?)?.trim() ?? minVersion;
   final minBuild = _asInt(appUpdate?['minBuild'] ?? j['minAndroidBuild']);
   final latestBuild = _asInt(appUpdate?['latestBuild'] ?? minBuild);
-  final playStoreUrl = (appUpdate?['playStoreUrl'] as String?)?.trim().isNotEmpty == true
+  final playStoreUrl =
+      (appUpdate?['playStoreUrl'] as String?)?.trim().isNotEmpty == true
       ? (appUpdate!['playStoreUrl'] as String).trim()
       : (j['playStoreUrl'] as String?)?.trim().isNotEmpty == true
-          ? (j['playStoreUrl'] as String).trim()
-          : kDefaultPlayStoreUrl;
+      ? (j['playStoreUrl'] as String).trim()
+      : kDefaultPlayStoreUrl;
 
   // Server-computed gate applies on every platform (TV/desktop too) — otherwise
   // `/config` returns channels:[] while the client ignores updateRequired.
-  final serverRequired = j['updateRequired'] == true || appUpdate?['updateRequired'] == true;
-  if (j.containsKey('updateRequired') || (appUpdate?.containsKey('updateRequired') ?? false)) {
+  final serverRequired =
+      j['updateRequired'] == true || appUpdate?['updateRequired'] == true;
+  if (j.containsKey('updateRequired') ||
+      (appUpdate?.containsKey('updateRequired') ?? false)) {
     return AppUpdateStatus(
       required: serverRequired,
       currentVersion: currentVersion,
@@ -124,7 +131,9 @@ Future<AppUpdateStatus> evaluateAppUpdateFromConfig(Map<String, dynamic> j) asyn
 
   final buildRequired = minBuild > 0 && currentBuild < minBuild;
   final versionRequired =
-      minBuild <= 0 && minVersion.isNotEmpty && _isVersionBelow(currentVersion, minVersion);
+      minBuild <= 0 &&
+      minVersion.isNotEmpty &&
+      _isVersionBelow(currentVersion, minVersion);
 
   return AppUpdateStatus(
     required: buildRequired || versionRequired,
@@ -144,13 +153,14 @@ const kPackageBuildFallback = '22';
 
 Future<Map<String, String>> appVersionQueryParams() async {
   final info = await PackageInfo.fromPlatform();
-  final version = info.version.trim().isNotEmpty ? info.version.trim() : kPackageVersionFallback;
+  final version = info.version.trim().isNotEmpty
+      ? info.version.trim()
+      : kPackageVersionFallback;
   final rawBuild = info.buildNumber.trim();
-  final build = rawBuild.isNotEmpty && rawBuild != '0' ? rawBuild : kPackageBuildFallback;
-  return {
-    'appBuild': build,
-    'appVersion': version,
-  };
+  final build = rawBuild.isNotEmpty && rawBuild != '0'
+      ? rawBuild
+      : kPackageBuildFallback;
+  return {'appBuild': build, 'appVersion': version};
 }
 
 /// Headers sent with protected API calls (playback, payments, config).
@@ -161,5 +171,6 @@ Future<Map<String, String>> appVersionHeaders() async {
     'X-App-Version': params['appVersion'] ?? '',
     'X-Supasoka-Build': params['appBuild'] ?? '',
     'X-Supasoka-Version': params['appVersion'] ?? '',
+    ...await UserIdentity.deviceHeaders(),
   };
 }

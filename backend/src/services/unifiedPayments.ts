@@ -24,6 +24,7 @@ import {
   getIntent,
   markIntentActivated,
   markIntentPremiumGranted,
+  markIntentVerified,
   upsertPendingIntent,
   updateIntentStatus,
 } from './paymentIntents';
@@ -76,9 +77,7 @@ export function paymentStatusFromProviderRow(row: Record<string, unknown> | null
     const s = String(v).trim();
     if (s.length > 0) return s.toUpperCase();
   }
-  if (row.success === true) return 'COMPLETED';
-  const rc = String(row.resultcode ?? row.result_code ?? row.code ?? '').trim();
-  if (rc === '000' || rc === '0') return 'COMPLETED';
+  // success: true / result code 000 describe the API call, never the payment.
   return '';
 }
 
@@ -499,31 +498,24 @@ export async function startUnifiedPayment(input: StartPaymentInput): Promise<{
     throw new HttpError(400, 'Amount must be at least 1 TZS', 'BAD_AMOUNT');
   }
 
-  // Keep payments on the existing subscribed User id when phone matches.
-  const { findCanonicalUserByPhone, getUserPremiumRecord, isPremiumUntilActive, registerPublicUser } =
-    await import('./userDirectory.js');
-  let publicId = String(input.publicId ?? '').trim();
-  // The handset's own account keeps the payment when it is already subscribed (a renewal
-  // must land on the id the app is reading). Only a handset with no live subscription is
-  // moved onto the account that already owns this number.
-  const ownRecord = publicId ? await getUserPremiumRecord(publicId) : null;
-  const ownActive = !!ownRecord?.userExists && isPremiumUntilActive(ownRecord.premiumUntilMs);
-  const canonical = ownActive ? null : await findCanonicalUserByPhone(localPhone);
-  if (canonical && isPremiumUntilActive(canonical.premiumUntilMs) && canonical.id) {
-    if (canonical.id !== publicId) {
-      logger.info(
-        { from: publicId, to: canonical.id, phone: localPhone },
-        'payment_start_recovered_active_user_id',
-      );
-    }
-    publicId = canonical.id;
+  // The package price is decided by the server. A checkout for less than the listed
+  // price of the package it names is refused (no yearly plan for 1 TZS).
+  const { planPriceTzs } = await import('./premiumActivation.js');
+  const listedPrice = await planPriceTzs(input.planId);
+  if (listedPrice != null && amountTzs < listedPrice) {
+    logger.warn({ planId: input.planId, amountTzs, listedPrice }, 'payment_start_amount_below_plan_price');
+    throw new HttpError(400, 'Kiasi cha malipo hakilingani na kifurushi ulichochagua.', 'BAD_AMOUNT');
   }
+
+  // The payment belongs to the account that asked for it. It is never silently moved to
+  // another account because the phone number matches (restore is a verified, separate step).
+  const { registerPublicUser } = await import('./userDirectory.js');
+  const publicId = String(input.publicId ?? '').trim();
   await registerPublicUser({
     publicId,
     profileUsername: publicId,
     phone: localPhone,
-  });
-  input = { ...input, publicId };
+  });  input = { ...input, publicId };
 
   await getSelectedPaymentProvider();
 
@@ -810,12 +802,24 @@ async function resolvePaidStatusForOrder(orderId: string): Promise<string> {
   const provider = String(intent?.payment_provider ?? '').toLowerCase();
   const { paymentStatus, raw } = await readProviderPaymentStatus(orderId, provider);
   if (isDeferredProviderStatus(raw)) return paymentStatus || 'PENDING';
+  let paid = false;
   if (provider === PAYMENT_PROVIDERS.AURAX && isAuraxConfigured()) {
-    if (isAuraxPaymentCompleted(paymentStatus)) return paymentStatus || 'COMPLETED';
-    return paymentStatus;
+    paid = isAuraxPaymentCompleted(paymentStatus);
+  } else {
+    paid = isPaymentCompletedStatus(paymentStatus) || isSonicRawPaymentCompleted(raw);
   }
-  if (isPaymentCompletedStatus(paymentStatus) || isSonicRawPaymentCompleted(raw)) {
+  if (paid) {
+    // The gateway itself said paid: this is the only thing that may unlock channels.
+    await markIntentVerified(orderId);
     return paymentStatus || 'COMPLETED';
+  }
+  // The gateway says NOT paid. If an earlier (wrong) read left the ledger saying
+  // COMPLETED, put it back so the order can never unlock anyone.
+  if (intent && intent.payment_verified_at_ms == null && intent.activated_at_ms == null) {
+    const ledger = String(intent.status ?? '').toUpperCase();
+    if (ledger === 'COMPLETED') {
+      await updateIntentStatus({ orderId, providerStatus: paymentStatus || 'PENDING' });
+    }
   }
   return paymentStatus;
 }
@@ -835,41 +839,6 @@ function intentOverrides(
     planId: intent.plan_id ?? undefined,
     phone: intent.buyer_phone ?? undefined,
   };
-}
-
-/**
- * The SIM already has an active subscription on another User id (reinstall /
- * second install). Copy that same end time onto this id so every channel
- * unlocks. The window is not extended.
- */
-async function mirrorPremiumFromSamePhone(publicId: string): Promise<number | null> {
-  const pool = getPool();
-  if (!pool) return null;
-  const phoneRow = await pool.query<{ legacy_user_id: string | null }>(
-    `SELECT legacy_user_id FROM users WHERE id = $1 LIMIT 1`,
-    [publicId],
-  );
-  const phone = String(phoneRow.rows[0]?.legacy_user_id ?? '').trim();
-  if (!phone) return null;
-
-  const { findCanonicalUserByPhone, isPremiumUntilActive } = await import('./userDirectory.js');
-  const canonical = await findCanonicalUserByPhone(phone);
-  if (!canonical || !isPremiumUntilActive(canonical.premiumUntilMs)) return null;
-  if (canonical.id === publicId) return canonical.premiumUntilMs;
-
-  await pool.query(
-    `UPDATE users
-     SET premium_until_ms = $2,
-         updated_at = now()
-     WHERE id = $1
-       AND (premium_until_ms IS NULL OR premium_until_ms < $2)`,
-    [publicId, canonical.premiumUntilMs],
-  );
-  logger.info(
-    { publicId, from: canonical.id, premiumUntilMs: canonical.premiumUntilMs },
-    'payment_premium_mirrored_from_phone',
-  );
-  return canonical.premiumUntilMs;
 }
 
 /** A pending order older than this cannot still have an open PIN prompt. */
@@ -901,9 +870,6 @@ export async function reconcilePremiumForUser(publicId: string): Promise<number 
   const existing = await getUserPremiumStatus(trimmed);
   if (isPremiumUntilActiveLocal(existing)) return existing;
 
-  const mirrored = await mirrorPremiumFromSamePhone(trimmed);
-  if (isPremiumUntilActiveLocal(mirrored)) return mirrored;
-
   const pool = getPool();
   if (!pool) return null;
   await ensurePaymentIntentsTable();
@@ -913,9 +879,11 @@ export async function reconcilePremiumForUser(publicId: string): Promise<number 
     order_id: string;
     status: string;
     provider_status: string | null;
+    verified: boolean;
     age_ms: string;
   }>(
     `SELECT order_id, status, provider_status,
+            (payment_verified_at_ms IS NOT NULL) AS verified,
             (EXTRACT(EPOCH FROM (now() - updated_at)) * 1000)::bigint AS age_ms
      FROM payment_intents
      WHERE public_id = $1
@@ -934,9 +902,8 @@ export async function reconcilePremiumForUser(publicId: string): Promise<number 
   let providerChecks = 0;
 
   for (const row of res.rows) {
-    const localPaid =
-      isPaymentCompletedStatus(row.status) || isPaymentCompletedStatus(row.provider_status ?? '');
-    let paid = localPaid;
+    // Only an order the gateway confirmed counts as paid. A ledger word alone never does.
+    let paid = row.verified === true;
     if (!paid) {
       const ageMs = Number(row.age_ms);
       const recentEnough = Number.isFinite(ageMs) && ageMs <= PROVIDER_CHECK_MAX_AGE_MS;
@@ -1000,12 +967,9 @@ async function writePremiumForOrder(
   // The account the window was actually written to (the directory may have settled on
   // the id that already owns this number).
   const grantedTo = activated.publicId || identity.publicId;
-  const { getUserPremiumRecord, sharePaidPremiumWithPhone } = await import('./userDirectory.js');
-  try {
-    await sharePaidPremiumWithPhone(grantedTo, activated.premiumUntilMs);
-  } catch (err) {
-    logger.warn({ err, orderId, publicId: grantedTo }, 'payment_share_phone_premium_failed');
-  }
+  // A paid order unlocks ONLY the account that paid. It is never copied to other accounts
+  // that share the phone number — that is how people got channels without paying.
+  const { getUserPremiumRecord } = await import('./userDirectory.js');
   const saved = await getUserPremiumRecord(grantedTo);
   // Never report less than what this payment just wrote, even if a read lags behind.
   const premiumUntilMs =
@@ -1099,15 +1063,15 @@ export async function activatePremiumIfCompletedOrder(
     return resolveActivatedIntentPremium(orderId, identity, opts);
   }
 
-  // Webhook already said paid — do not wait on Sonic order_status lag (main miss cause).
-  if (!opts?.trustPaid) {
+  // "trust" only skips the gateway call for an order that was ALREADY verified paid (signed
+  // webhook, gateway read, or admin approval). Everything else is checked with the gateway.
+  const verified = intent?.payment_verified_at_ms != null;
+  if (!(opts?.trustPaid && verified)) {
     const ps = await resolvePaidStatusForOrder(orderId);
     if (!isPaymentCompletedStatus(ps)) {
       return { activated: false };
     }
     await updateIntentStatus({ orderId, providerStatus: ps || 'COMPLETED' });
-  } else {
-    await updateIntentStatus({ orderId, providerStatus: 'COMPLETED' });
   }
 
   const out = await writePremiumForOrder(orderId, identity);
@@ -1191,9 +1155,11 @@ export async function reconcileUnactivatedPaidIntents(limit = 40): Promise<numbe
     status: string;
     provider_status: string | null;
     activated_at_ms: string | null;
+    verified: boolean;
   };
   const cap = Math.max(1, Math.min(100, limit));
-  const baseSelect = `SELECT order_id, public_id, plan_id, status, provider_status, activated_at_ms
+  const baseSelect = `SELECT order_id, public_id, plan_id, status, provider_status, activated_at_ms,
+            (payment_verified_at_ms IS NOT NULL) AS verified
      FROM payment_intents
      WHERE public_id IS NOT NULL AND public_id <> ''
        AND plan_id IS NOT NULL AND plan_id <> ''
@@ -1239,9 +1205,7 @@ export async function reconcileUnactivatedPaidIntents(limit = 40): Promise<numbe
   let activated = 0;
   for (const row of rows) {
     try {
-      const alreadyCompletedLocal =
-        isPaymentCompletedStatus(row.status) || isPaymentCompletedStatus(row.provider_status ?? '');
-      const ps = alreadyCompletedLocal ? 'COMPLETED' : await resolvePaidStatusForOrder(row.order_id);
+      const ps = row.verified ? 'COMPLETED' : await resolvePaidStatusForOrder(row.order_id);
       if (!isPaymentCompletedStatus(ps)) continue;
 
       const act = await ensurePremiumActivatedForPaidOrder(
@@ -1287,11 +1251,9 @@ export async function pollUnifiedPaymentStatus(orderId: string): Promise<{
     intentPublicId: local?.public_id ?? undefined,
     intentPlanId: local?.plan_id ?? undefined,
   };
-  if (
-    local?.activated_at_ms != null ||
-    isPaymentCompletedStatus(local?.status ?? '') ||
-    isPaymentCompletedStatus(local?.provider_status ?? '')
-  ) {
+  // Only an order that really unlocked (or was verified paid) is answered from the ledger.
+  // A ledger word alone is re-read from the gateway below.
+  if (local?.activated_at_ms != null || local?.payment_verified_at_ms != null) {
     // Local ledger says paid (or stamped) — activate / repair immediately; never leave paid stuck.
     const act = await ensurePremiumActivatedForPaidOrder(
       trimmed,
@@ -1360,6 +1322,7 @@ export async function pollUnifiedPaymentStatus(orderId: string): Promise<{
     ? isAuraxPaymentCompleted(paymentStatus)
     : isSonicPaymentCompleted(paymentStatus) || isSonicRawPaymentCompleted(raw);
   if (paid) {
+    await markIntentVerified(trimmed);
     const intentAfter = (await getIntent(trimmed)) ?? local;
     const act = await ensurePremiumActivatedForPaidOrder(trimmed, intentOverrides(intentAfter), {
       trustPaid: true,
@@ -1394,33 +1357,15 @@ export async function confirmPremiumForOrder(args: {
   const phoneNorm = normalizePhoneToLocal0(args.phone || tracked?.buyer_phone || '');
   const phone = phoneNorm.local ?? String(args.phone ?? tracked?.buyer_phone ?? '').trim();
 
-  // Prefer the paid order's original public id (and any still-active phone match)
-  // so an app update that minted a new local User-xxxxx cannot block unlock.
+  // The order belongs to the account that started it. Whatever id the caller sends, the
+  // subscription is written to the order's own account, never to another one.
   if (tracked?.public_id && tracked.public_id !== publicId) {
-    const intentPhone = normalizePhoneToLocal0(tracked.buyer_phone || phone);
-    const samePhone =
-      !!phone &&
-      !!intentPhone.local &&
-      intentPhone.local === (phoneNorm.local || phone);
-    if (samePhone || !phone) {
-      logger.info(
-        { orderId, from: publicId, to: tracked.public_id },
-        'payment_confirm_adopting_intent_public_id',
-      );
-      publicId = tracked.public_id;
-    } else {
-      const { findCanonicalUserByPhone, isPremiumUntilActive } = await import('./userDirectory.js');
-      const canonical = phone ? await findCanonicalUserByPhone(phone) : null;
-      if (canonical && isPremiumUntilActive(canonical.premiumUntilMs)) {
-        publicId = canonical.id;
-      } else if (tracked.public_id) {
-        publicId = tracked.public_id;
-      } else {
-        throw new HttpError(409, 'Order belongs to another user', 'PUBLIC_ID_MISMATCH');
-      }
-    }
-  }
-  if (tracked?.plan_id && tracked.plan_id !== planId) {
+    logger.info(
+      { orderId, from: publicId, to: tracked.public_id },
+      'payment_confirm_using_order_public_id',
+    );
+    publicId = tracked.public_id;
+  }  if (tracked?.plan_id && tracked.plan_id !== planId) {
     logger.info(
       { orderId, clientPlanId: planId, trackedPlanId: tracked.plan_id },
       'payment_confirm_adopting_tracked_plan_id',
@@ -1439,15 +1384,11 @@ export async function confirmPremiumForOrder(args: {
   }
 
   const ps = await resolvePaidStatusForOrder(orderId);
-  const localPaid =
-    isPaymentCompletedStatus(tracked?.status ?? '') ||
-    isPaymentCompletedStatus(tracked?.provider_status ?? '');
+  // Verified paid = the gateway (or an admin) said so. A status word in our own ledger is not proof.
+  const refreshed = await getIntent(orderId);
+  const verifiedPaid = refreshed?.payment_verified_at_ms != null;
 
-  if (ps) {
-    await updateIntentStatus({ orderId, providerStatus: ps });
-  }
-
-  if (!isPaymentCompletedStatus(ps) && !localPaid) {
+  if (!isPaymentCompletedStatus(ps) && !verifiedPaid) {
     const code = isPaymentTerminalFailure(ps) ? 409 : 402;
     throw new HttpError(code, 'Payment not completed', 'NOT_COMPLETED');
   }

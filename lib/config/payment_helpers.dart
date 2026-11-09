@@ -26,8 +26,15 @@ Object? paymentStatusFromCheckResponse(Map<String, dynamic> response) {
   final top = pickRow(response);
   if (top != null) return top;
 
+  // A bare top-level "status" is usually the API call's own result ("success" = the request
+  // worked), not the payment's. It must never be read as "paid".
   final direct = response['status']?.toString().trim();
-  if (direct != null && direct.isNotEmpty && direct != 'null') return direct;
+  if (direct != null &&
+      direct.isNotEmpty &&
+      direct != 'null' &&
+      !_apiCallWords.contains(direct.toUpperCase())) {
+    return direct;
+  }
 
   final raw = response['raw'];
   if (raw is Map) {
@@ -56,6 +63,17 @@ Object? paymentStatusFromCheckResponse(Map<String, dynamic> response) {
   return null;
 }
 
+/// Words an API uses for "the request worked" / "failed" — never a payment state.
+const _apiCallWords = <String>{
+  'SUCCESS',
+  'OK',
+  'TRUE',
+  '1',
+  'ERROR',
+  'FALSE',
+  '0',
+};
+
 bool isPaymentCompleted(Object? status) {
   final s = normalizedPaymentStatus(status);
   return s == 'COMPLETED' ||
@@ -68,10 +86,7 @@ bool isPaymentCompleted(Object? status) {
       s == 'AUTHORIZED' ||
       s == 'AUTHORISED' ||
       s == 'SETTLED' ||
-      s == 'CONFIRMED' ||
-      s == 'OK' ||
-      s == 'TRUE' ||
-      s == '1';
+      s == 'CONFIRMED';
 }
 
 bool isPaymentTerminalFailure(Object? status) {

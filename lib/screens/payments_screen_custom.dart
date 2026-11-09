@@ -1279,8 +1279,102 @@ class _PaymentsScreenState extends State<PaymentsScreen>
     _scheduleAutoScroll();
   }
 
-  void _confirmName() {
-    if (!_nameOk) return;
+  bool _nameChecking = false;
+
+  static String _fmtDateTime(int ms) {
+    final d = DateTime.fromMillisecondsSinceEpoch(ms);
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${two(d.day)}/${two(d.month)}/${d.year} ${two(d.hour)}:${two(d.minute)}';
+  }
+
+  Future<String?> _askRestorePhone(String name, {String? errorText}) {
+    return showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _RestorePhoneDialog(name: name, errorText: errorText),
+    );
+  }
+
+  /// A name can belong to only one account on one device. When it already exists we ask for
+  /// the phone number used before; only a match with a still-running subscription restores it.
+  /// Returns true when the wizard may carry on with the typed name (a new / expired account).
+  Future<bool> _resolveNameOwnership() async {
+    final name = _payerName;
+    final check = await UserIdentity.checkName(name);
+    if (check == null || check.status != 'exists') return true;
+
+    String? errorText;
+    while (mounted) {
+      final phone = await _askRestorePhone(name, errorText: errorText);
+      if (phone == null || !mounted) return false;
+      setState(() => _submitStatus = 'Inatafuta akaunti...');
+      final r = await UserIdentity.restoreAccount(name: name, phone: phone);
+      if (!mounted) return false;
+      switch (r.result) {
+        case 'restored':
+          final until = r.premiumUntilMs ?? 0;
+          if (r.publicId != null) setState(() => _userId = r.publicId);
+          await SubscriptionStore.setPremiumUntilMs(until);
+          await SubscriptionStore.refreshNotifierFromPrefs();
+          unawaited(SubscriptionStore.syncPremiumFromBackend(force: true));
+          _showStatus(
+            'Karibu tena $name',
+            'Tumepata kifurushi chako. Kinaendelea hadi ${_fmtDateTime(until)}. '
+                'Akaunti hii sasa inatumika kwenye simu hii pekee.',
+            _PayDialogTone.success,
+          );
+          await widget.onPaymentSuccess?.call();
+          return false;
+        case 'expired':
+          _showStatus(
+            'Kifurushi kimeisha',
+            'Tumekupata, lakini kifurushi chako kimeisha muda. Lipia tena ili kuendelea kutazama.',
+            _PayDialogTone.info,
+          );
+          return true;
+        case 'no_match':
+          if (r.mayContinueAsNew) {
+            _showStatus(
+              'Namba haifanani',
+              'Hakuna kifurushi kinachoendelea kwa jina hilo. Utaendelea kama mtumiaji mpya na ulipie kifurushi.',
+              _PayDialogTone.info,
+            );
+            return true;
+          }
+          errorText =
+              'Namba hiyo haifanani na jina hili. Jaribu namba uliyotumia kulipia awali.';
+          continue;
+        case 'throttled':
+          _showStatus(
+            'Jaribio nyingi',
+            'Umejaribu mara nyingi. Subiri dakika 15 kisha ujaribu tena, au tumia jina lingine.',
+            _PayDialogTone.error,
+          );
+          return false;
+        case 'not_found':
+          return true;
+        default:
+          _showStatus(
+            'Tatizo la mtandao',
+            'Hatukuweza kuthibitisha jina hili sasa. Angalia mtandao kisha ujaribu tena.',
+            _PayDialogTone.error,
+          );
+          return false;
+      }
+    }
+    return false;
+  }
+
+  Future<void> _confirmName() async {
+    if (!_nameOk || _nameChecking) return;
+    setState(() => _nameChecking = true);
+    bool proceed;
+    try {
+      proceed = await _resolveNameOwnership();
+    } finally {
+      if (mounted) setState(() => _nameChecking = false);
+    }
+    if (!proceed || !mounted) return;
     setState(() => _nameDone = true);
     unawaited(SharedPreferences.getInstance().then((p) => p.setString('payerName', _payerName)));
     unawaited(UserIdentity.saveDisplayName(_payerName));
@@ -3033,6 +3127,104 @@ class _PaymentWaitingModal extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+}
+
+
+/// Asks for the phone number used before, to restore an account whose name already exists.
+class _RestorePhoneDialog extends StatefulWidget {
+  const _RestorePhoneDialog({required this.name, this.errorText});
+
+  final String name;
+  final String? errorText;
+
+  @override
+  State<_RestorePhoneDialog> createState() => _RestorePhoneDialogState();
+}
+
+class _RestorePhoneDialogState extends State<_RestorePhoneDialog> {
+  final _ctrl = TextEditingController();
+  String? _localError;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final normalized = TanzaniaPhone.normalize(_ctrl.text.trim());
+    if (normalized == null || normalized.length != 10) {
+      setState(() => _localError = 'Andika namba kamili ya simu ukianza na 0.');
+      return;
+    }
+    Navigator.of(context).pop(normalized);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final error = _localError ?? widget.errorText;
+    return AlertDialog(
+      backgroundColor: const Color(0xFF14161C),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: Color(0xFFFF4500), width: 1),
+      ),
+      title: const Text(
+        'Jina hili tayari lipo',
+        style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '"${widget.name}" linatumika tayari. Kama ni wewe, andika namba ya simu uliyotumia '
+            'kulipia awali ili turejeshe kifurushi chako. Akaunti moja inatumika kwenye simu moja tu.',
+            style: const TextStyle(color: Colors.white70, height: 1.35),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            controller: _ctrl,
+            autofocus: true,
+            keyboardType: TextInputType.phone,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 18,
+              letterSpacing: 1,
+            ),
+            decoration: InputDecoration(
+              hintText: '07XXXXXXXX',
+              hintStyle: const TextStyle(color: Colors.white38),
+              errorText: error,
+              filled: true,
+              fillColor: const Color(0xFF1E2129),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide.none,
+              ),
+            ),
+            onSubmitted: (_) => _submit(),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text(
+            'Tumia jina lingine',
+            style: TextStyle(color: Colors.white70),
+          ),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: const Color(0xFFFF4500),
+          ),
+          onPressed: _submit,
+          child: const Text('Rejesha'),
+        ),
+      ],
     );
   }
 }
