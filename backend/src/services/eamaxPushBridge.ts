@@ -54,6 +54,13 @@ function partners(): PartnerConfig[] {
       secret: env.leotenaBridgeSecret.trim(),
     });
   }
+  if (env.washaApiBaseUrl.trim() && env.washaBridgeSecret.trim()) {
+    list.push({
+      name: 'washa',
+      baseUrl: env.washaApiBaseUrl.trim(),
+      secret: env.washaBridgeSecret.trim(),
+    });
+  }
   return list;
 }
 
@@ -67,9 +74,10 @@ async function mirrorToPartner(
     return { ok: false, error: 'title and body are required', partner: partner.name };
   }
 
-  // JamboPlus / Leotena only want intentional broadcasts. User/expired
+  // JamboPlus / Leotena / Washa only want intentional broadcasts. User/expired
   // reminders use Supasoka public IDs and must never fan out to every device.
-  if ((partner.name === 'jamboplus' || partner.name === 'leotena') && input.scope === 'user') {
+  const broadcastOnly = partner.name === 'jamboplus' || partner.name === 'leotena' || partner.name === 'washa';
+  if (broadcastOnly && input.scope === 'user') {
     return {
       ok: true,
       skipped: true,
@@ -79,7 +87,7 @@ async function mirrorToPartner(
       delivered: false,
     };
   }
-  if ((partner.name === 'jamboplus' || partner.name === 'leotena') && input.kind === 'reminder') {
+  if (broadcastOnly && input.kind === 'reminder') {
     return {
       ok: true,
       skipped: true,
@@ -155,7 +163,7 @@ async function mirrorToPartner(
 }
 
 /**
- * Forward SupaAdmin push to EaMax + JamboPlus + Leotena (when configured).
+ * Forward SupaAdmin push to EaMax + JamboPlus + Leotena + Washa (when configured).
  * Failures are logged and returned, not thrown.
  */
 export async function mirrorPushToEamax(input: EamaxMirrorInput): Promise<EamaxMirrorResult> {
@@ -196,7 +204,7 @@ export function checkEamaxBridgeConfiguration(): { ok: boolean; message: string 
     return {
       ok: false,
       message:
-        'No push partners configured. Set EAMAX_API_BASE_URL + EAMAX_BRIDGE_SECRET, JAMBOPLUS_API_BASE_URL + JAMBOPLUS_BRIDGE_SECRET, and/or LEOTENA_API_BASE_URL + LEOTENA_BRIDGE_SECRET.',
+        'No push partners configured. Set EAMAX_API_BASE_URL + EAMAX_BRIDGE_SECRET, JAMBOPLUS_API_BASE_URL + JAMBOPLUS_BRIDGE_SECRET, LEOTENA_API_BASE_URL + LEOTENA_BRIDGE_SECRET, and/or WASHA_API_BASE_URL + WASHA_BRIDGE_SECRET.',
     };
   }
   return {

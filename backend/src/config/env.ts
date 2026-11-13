@@ -57,4 +57,8 @@ export const env = {
   leotenaApiBaseUrl: process.env.LEOTENA_API_BASE_URL ?? '',
   /** Shared secret; must match Leotena SUPA_LEOTENA_BRIDGE_SECRET (or LEOTENA_BRIDGE_SECRET). */
   leotenaBridgeSecret: process.env.LEOTENA_BRIDGE_SECRET || process.env.SUPA_LEOTENA_BRIDGE_SECRET || '',
+  /** Washa API base (e.g. https://washatv-production.up.railway.app) — mirrors SupaAdmin broadcasts to Washa. */
+  washaApiBaseUrl: process.env.WASHA_API_BASE_URL ?? '',
+  /** Shared secret; must match Washa SUPA_WASHA_BRIDGE_SECRET. */
+  washaBridgeSecret: process.env.WASHA_BRIDGE_SECRET ?? '',
 } as const;
