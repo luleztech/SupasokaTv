@@ -29,6 +29,9 @@ object GatewayPlaybackResolver {
         val gatewayUrl = session.mpdUrl.trim()
         if (!StreamUrlClassifier.needsWebPlayer(gatewayUrl)) return null
 
+        // Sokamax / embed.php?app=&key= — JSON API before HTML scrape.
+        EmbedApiPlaybackResolver.resolve(gatewayUrl)?.let { return it }
+
         val audioLang = session.preferredAudioLanguage.ifBlank { "sw" }
         val reqHeaders = PlaybackBrowserHeaders.buildForUrl(gatewayUrl, session.headers, audioLang)
         if (session.token.isNotBlank() && !reqHeaders.keys.any { it.equals("Authorization", ignoreCase = true) }) {

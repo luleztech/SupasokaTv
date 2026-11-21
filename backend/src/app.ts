@@ -53,6 +53,11 @@ export function createApp(): express.Application {
       next();
     },
   );
+  // Widevine license POSTs are opaque binary — must not go through express.json().
+  app.use(
+    '/api/v1/public/relay/license',
+    express.raw({ type: () => true, limit: '2mb' }),
+  );
   app.use(
     express.json({
       limit: '5mb',

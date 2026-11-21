@@ -62,3 +62,24 @@ export function resolveStoredStreamUrl(
 export function isPlayableChannelId(id: number): boolean {
   return Number.isInteger(id) && id >= 0;
 }
+
+/**
+ * `embed.php?app=<n>&key=<k>` players (e.g. sokamax.live) — resolve via
+ * `player.php?...&api=1` instead of scraping the JS shell page.
+ */
+export function isEmbedApiPlayer(playerUrl: string): boolean {
+  const url = normalizeStreamUrl(playerUrl);
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    const path = parsed.pathname.toLowerCase();
+    if (!path.endsWith('/embed.php') && path !== '/embed.php' && !path.endsWith('embed.php')) {
+      return false;
+    }
+    const app = parsed.searchParams.get('app')?.trim() ?? '';
+    const key = parsed.searchParams.get('key')?.trim() ?? '';
+    return Boolean(app && key);
+  } catch {
+    return false;
+  }
+}

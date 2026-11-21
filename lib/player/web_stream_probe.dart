@@ -1,5 +1,6 @@
 import 'package:http/http.dart' as http;
 
+import 'embed_api_resolver.dart';
 import 'gateway_stream_extractor.dart';
 import 'manifest_url_extractor.dart';
 import 'playback_http_headers.dart';
@@ -61,6 +62,13 @@ class WebStreamProbe {
     }
     if (isLikelyIptvLiveUrl(original)) {
       return _direct(original, config, WebResolvedKind.hls, headers);
+    }
+
+    // embed.php?app=&key= (sokamax) — JSON API before HTML scrape / WebView.
+    if (EmbedApiResolver.isEmbedApiPlayer(original)) {
+      final embedded = await EmbedApiResolver.resolve(original, originalUrl: original);
+      if (embedded != null) return embedded;
+      return _gatewayFallback(original, config, headers);
     }
 
     // PHP / HTML gateways — decrypt embedded stream when possible.

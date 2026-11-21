@@ -11,6 +11,10 @@ import { isPlayableChannelId } from '../../lib/streamUrl';
 import { assertSupportedAppClient, resolvePlaybackForChannel } from '../../services/playbackAccess';
 import { proxyRelayRequest } from '../../services/streamRelay';
 import {
+  handleLicenseRelayOptions,
+  proxyLicenseRequest,
+} from '../../services/licenseRelay';
+import {
   registerPublicUser,
   getUserPremiumRecord,
   isPremiumUntilActive,
@@ -154,6 +158,22 @@ publicRouter.get('/playback/:channelId', async (req, res, next) => {
     }
 
     res.json({ ok: true, ...out.session });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/** Widevine license relay — adds nv-authorizations server-side (WebView/Shaka CORS). */
+publicRouter.options('/relay/license/:token', handleLicenseRelayOptions);
+publicRouter.post('/relay/license/:token', async (req, res, next) => {
+  try {
+    const token = String(req.params.token ?? '').trim();
+    if (!token) {
+      res.status(400).json({ ok: false, error: 'Missing token' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    await proxyLicenseRequest(token, req, res);
   } catch (e) {
     next(e);
   }

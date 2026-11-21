@@ -75,6 +75,33 @@ class PlayerManager(
         gatewayFallbackSession = streamSession
         exoFailoverUsed = false
 
+        // embed.php?app=&key= (sokamax) — resolve JSON API; no captcha / WebView needed.
+        if (EmbedApiPlaybackResolver.isEmbedApiPlayer(streamSession.mpdUrl)) {
+            Thread({
+                val resolved = try {
+                    EmbedApiPlaybackResolver.resolve(streamSession.mpdUrl)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Embed API resolve error: ${e.message}")
+                    null
+                }
+                mainHandler.post {
+                    if (gen != initGeneration) return@post
+                    if (resolved != null) {
+                        val session = applyResolvedSession(streamSession, resolved)
+                        currentSession = session
+                        startExoEngine(session)
+                        Log.i(TAG, "Embed API → ExoPlayer drm=${session.drmType}")
+                        isInitialized = true
+                    } else {
+                        Log.w(TAG, "Embed API failed — visible WebView fallback")
+                        startWebViewEngine(streamSession)
+                        isInitialized = true
+                    }
+                }
+            }, "embed-api-resolve").start()
+            return
+        }
+
         val host = runCatching { Uri.parse(streamSession.mpdUrl).host }.getOrNull().orEmpty()
         val captchaSolved = host.isNotBlank() &&
             GatewayCaptchaSession.wasSolvedRecently(context, host)
@@ -170,13 +197,23 @@ class PlayerManager(
         } else {
             emptyList()
         }
+        // Keep nv-authorizations (and any other DRM auth headers) on the license call.
+        val licenseHdrs = resolved.headers.filterKeys { key ->
+            key.equals("nv-authorizations", ignoreCase = true) ||
+                key.equals("Authorization", ignoreCase = true)
+        }
         val drmData = when {
-            clearKeys.isNotEmpty() -> base.drmData.copy(keys = clearKeys)
+            clearKeys.isNotEmpty() -> base.drmData.copy(
+                keys = clearKeys,
+                headers = licenseHdrs.ifEmpty { base.drmData.headers },
+            )
+            licenseHdrs.isNotEmpty() -> base.drmData.copy(headers = licenseHdrs)
             else -> base.drmData
         }
         val effectiveDrm = when {
             drmType != DrmType.NONE -> drmType
             clearKeys.isNotEmpty() -> DrmType.CLEARKEY
+            resolved.licenseUrl.isNotBlank() -> DrmType.WIDEVINE
             else -> base.drmType
         }
         return base.copy(

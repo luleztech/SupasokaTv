@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:supasoka/config/api_config.dart';
 import 'package:supasoka/data/app_data.dart';
+import 'package:supasoka/player/embed_api_resolver.dart';
 import 'package:supasoka/player/stream_url_utils.dart';
 import 'package:supasoka/services/app_update_service.dart';
 import 'package:supasoka/services/user_identity.dart';
@@ -80,7 +81,9 @@ String _normalizedDrmLabel(String raw) =>
 /// Public channel list omits DRM secrets — those channels need `/playback` first.
 bool channelRequiresPlaybackResolve(Channel channel) {
   final drm = _normalizedDrmLabel(channel.drm);
-  return drm != 'none' && drm.isNotEmpty;
+  if (drm != 'none' && drm.isNotEmpty) return true;
+  // embed.php?app=&key= (sokamax) — server resolves MPD + Widevine license relay.
+  return EmbedApiResolver.isEmbedApiPlayer(normalizeStreamUrl(channel.streamUrl));
 }
 
 /// True when a session advertises DRM but is missing keys/license from the API.
@@ -116,6 +119,8 @@ String nativeDrmTypeForSession(ApiPlaybackSession session) {
     case 'playready':
       return 'PLAYREADY';
     default:
+      // Resolver may attach a Widevine license without flipping drm label.
+      if (session.licenseUrl.trim().isNotEmpty) return 'WIDEVINE';
       return 'NONE';
   }
 }

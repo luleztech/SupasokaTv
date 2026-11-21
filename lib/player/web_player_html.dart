@@ -136,7 +136,15 @@ video::-webkit-media-controls-timeline{display:none!important}
     });
     var drmCfg={};
     if(drm.clearKeys&&Object.keys(drm.clearKeys).length) drmCfg.clearKeys=drm.clearKeys;
-    if(drm.servers&&Object.keys(drm.servers).length) drmCfg.servers=drm.servers;
+    if(drm.servers&&Object.keys(drm.servers).length){
+      drmCfg.servers=drm.servers;
+      // Android WebView is Widevine L3 — SW_SECURE_CRYPTO avoids OUTPUT_RESTRICTED.
+      drmCfg.advanced={'com.widevine.alpha':{
+        videoRobustness:['SW_SECURE_CRYPTO'],
+        audioRobustness:['SW_SECURE_CRYPTO']
+      }};
+      drmCfg.retryParameters={maxAttempts:3,baseDelay:800,backoffFactor:2,fuzzFactor:0.5,timeout:20000};
+    }
     player.configure({
       streaming:{bufferingGoal:25,rebufferingGoal:5,bufferBehind:20,retryParameters:{maxAttempts:6,baseDelay:1000,timeout:20000}},
       drm:drmCfg,

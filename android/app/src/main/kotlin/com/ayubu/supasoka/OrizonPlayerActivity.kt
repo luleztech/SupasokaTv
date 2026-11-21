@@ -25,8 +25,12 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.ayubu.supasoka.domain.model.DrmType
 import com.ayubu.supasoka.domain.model.PlaybackState
+import com.ayubu.supasoka.domain.model.PlayerMode
 import com.ayubu.supasoka.domain.model.StreamSession
+import com.ayubu.supasoka.player.EmbedApiPlaybackResolver
+import com.ayubu.supasoka.player.GatewayPlaybackResolver
 import com.ayubu.supasoka.player.OrizonPlayerFactory
 import com.ayubu.supasoka.player.PlaybackPreferences
 import com.ayubu.supasoka.player.StreamSessionBuilder
@@ -144,6 +148,36 @@ class OrizonPlayerActivity : AppCompatActivity() {
             },
         )
 
+        // embed.php?app=&key= (sokamax) — resolve JSON API before WebView gateway path.
+        if (EmbedApiPlaybackResolver.isEmbedApiPlayer(session.mpdUrl)) {
+            Thread({
+                val resolved = try {
+                    EmbedApiPlaybackResolver.resolve(session.mpdUrl)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Embed API resolve error: ${e.message}")
+                    null
+                }
+                mainHandler.post {
+                    if (isFinishing) return@post
+                    if (resolved != null) {
+                        session = applyEmbedResolved(session, resolved)
+                        val fmt = if (resolved.isHls) {
+                            OrizonPlayerFactory.Format.HLS
+                        } else {
+                            OrizonPlayerFactory.Format.DASH
+                        }
+                        Log.i(TAG, "Embed API → Exo format=$fmt drm=${session.drmType}")
+                        enqueueFormats(fmt)
+                        startExo(fmt)
+                    } else {
+                        Log.w(TAG, "Embed API failed — WebView fallback")
+                        startWebView()
+                    }
+                }
+            }, "embed-api-resolve").start()
+            return
+        }
+
         val classified = factory.lockedFormat(session.mpdUrl) ?: factory.classify(session.mpdUrl)
         Log.i(TAG, "open classified=$classified url=${safeUrlForLogs(session.mpdUrl)}")
         if (classified == OrizonPlayerFactory.Format.GATEWAY) {
@@ -152,6 +186,35 @@ class OrizonPlayerActivity : AppCompatActivity() {
             enqueueFormats(classified)
             startExo(classified)
         }
+    }
+
+    private fun applyEmbedResolved(
+        base: StreamSession,
+        resolved: GatewayPlaybackResolver.Resolved,
+    ): StreamSession {
+        val licenseHdrs = resolved.headers.filterKeys { key ->
+            key.equals("nv-authorizations", ignoreCase = true) ||
+                key.equals("Authorization", ignoreCase = true)
+        }
+        val drmType = when {
+            resolved.drmType != null && resolved.drmType != DrmType.NONE -> resolved.drmType
+            resolved.licenseUrl.isNotBlank() -> DrmType.WIDEVINE
+            else -> base.drmType
+        }
+        val drmData = if (licenseHdrs.isNotEmpty()) {
+            base.drmData.copy(headers = licenseHdrs)
+        } else {
+            base.drmData
+        }
+        return base.copy(
+            mpdUrl = resolved.streamUrl,
+            licenseUrl = resolved.licenseUrl.ifBlank { base.licenseUrl },
+            token = resolved.authToken.ifBlank { base.token },
+            headers = resolved.headers,
+            drmType = drmType,
+            drmData = drmData,
+            playerMode = PlayerMode.EXO,
+        )
     }
 
     private fun readPlaybackPreferences(extras: Bundle): PlaybackPreferences {

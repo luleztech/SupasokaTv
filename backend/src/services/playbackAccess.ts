@@ -2,7 +2,7 @@ import { ensureChannelPlaybackHeaderColumns } from '../db/channelPlaybackHeaders
 import { getPool } from '../db/pool';
 import { HttpError } from '../middleware/errorHandler';
 import { playbackHeadersForStreamUrl, withChannelRequestHeaders } from '../lib/cdnTokenHeaders';
-import { normalizeStreamUrl } from '../lib/streamUrl';
+import { isEmbedApiPlayer, normalizeStreamUrl } from '../lib/streamUrl';
 import {
   buildAppUpdatePayload,
   fetchAppUpdateSettings,
@@ -11,6 +11,8 @@ import {
 import { checkDevice, deviceMayUseAccount, DEVICE_HEADER } from './deviceBinding';
 import { ensurePublicUserRow, getUserPremiumRecord, isValidPublicUserId, isPremiumUntilActive } from './userDirectory';
 import { reconcilePremiumForUser } from './unifiedPayments';
+import { resolveEmbedApi } from './embedApiResolver';
+import { createLicenseRelay } from './licenseRelay';
 
 export type PlaybackSessionPayload = {
   streamUrl: string;
@@ -121,20 +123,58 @@ export async function resolvePlaybackForChannel(
   // Serve the CDN URL directly with required Referer/Origin headers.
   // Relaying every DASH segment through Railway trips the edge IP rate limit
   // (429 "rate limited"), which then breaks admin login and other API calls.
+  let playbackUrl = streamUrl;
+  let drm = String(row.drm ?? 'none');
+  let licenseUrl = '';
+  let playbackHeaders = withChannelRequestHeaders(playbackHeadersForStreamUrl(streamUrl), {
+    referer: row.referer,
+    origin: row.origin,
+    userAgent: row.user_agent,
+  });
+
+  // embed.php?app=&key= (sokamax) — resolve mpdPath + Widevine license + nv-authorizations.
+  if (isEmbedApiPlayer(streamUrl)) {
+    const resolved = await resolveEmbedApi(streamUrl);
+    if (resolved) {
+      playbackUrl = resolved.streamUrl;
+      if (resolved.drmType) drm = resolved.drmType.toLowerCase();
+      playbackHeaders = {
+        ...playbackHeadersForStreamUrl(resolved.streamUrl),
+        ...withChannelRequestHeaders({}, {
+          referer: row.referer,
+          origin: row.origin,
+          userAgent: row.user_agent,
+        }),
+      };
+      // Media headers only — keep nv-authorizations server-side for the license relay
+      // (WebView/Shaka cannot send custom headers cross-origin).
+      for (const [k, v] of Object.entries(resolved.headers)) {
+        if (!v) continue;
+        if (k.toLowerCase() === 'nv-authorizations') continue;
+        playbackHeaders[k] = v;
+      }
+      if (resolved.drmType && resolved.licenseUrl) {
+        const drmHdrs: Record<string, string> = {};
+        for (const [k, v] of Object.entries(resolved.headers)) {
+          if (k.toLowerCase() === 'nv-authorizations' && v) drmHdrs[k] = v;
+        }
+        licenseUrl = Object.keys(drmHdrs).length
+          ? createLicenseRelay(resolved.licenseUrl, drmHdrs)
+          : resolved.licenseUrl;
+      }
+    }
+  }
+
   return {
     ok: true,
     session: {
-      streamUrl,
-      drm: String(row.drm ?? 'none'),
+      streamUrl: playbackUrl,
+      drm,
       clearKeyKidKey: String(row.clear_key_kid_key ?? ''),
-      licenseUrl: '',
+      licenseUrl,
       free: row.free === true,
       audioLanguage: normalizeChannelAudioLanguage(row.audio_language),
-      playbackHeaders: withChannelRequestHeaders(playbackHeadersForStreamUrl(streamUrl), {
-        referer: row.referer,
-        origin: row.origin,
-        userAgent: row.user_agent,
-      }),
+      playbackHeaders,
     },
   };
 }
