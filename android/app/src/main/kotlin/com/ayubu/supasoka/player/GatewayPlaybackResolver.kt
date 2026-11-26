@@ -27,7 +27,11 @@ object GatewayPlaybackResolver {
 
     fun resolve(session: StreamSession): Resolved? {
         val gatewayUrl = session.mpdUrl.trim()
-        if (!StreamUrlClassifier.needsWebPlayer(gatewayUrl)) return null
+        if (!StreamUrlClassifier.needsWebPlayer(gatewayUrl) &&
+            !OrizonUrlClassifier.isGatewayUrl(gatewayUrl)
+        ) {
+            return null
+        }
 
         // Sokamax / embed.php?app=&key= — JSON API before HTML scrape.
         EmbedApiPlaybackResolver.resolve(gatewayUrl)?.let { return it }
@@ -105,8 +109,8 @@ object GatewayPlaybackResolver {
         return try {
             connection = (URL(url).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = true
-                connectTimeout = 6_000
-                readTimeout = 6_000
+                connectTimeout = 4_000
+                readTimeout = 4_000
                 requestMethod = "GET"
                 headers.forEach { (k, v) -> setRequestProperty(k, v) }
             }

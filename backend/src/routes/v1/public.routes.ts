@@ -10,6 +10,7 @@ import {
 import { isPlayableChannelId } from '../../lib/streamUrl';
 import { assertSupportedAppClient, resolvePlaybackForChannel } from '../../services/playbackAccess';
 import { proxyRelayRequest } from '../../services/streamRelay';
+import { serveChannelManifest } from '../../services/manifestProxy';
 import {
   handleLicenseRelayOptions,
   proxyLicenseRequest,
@@ -144,6 +145,13 @@ publicRouter.get('/playback/:channelId', async (req, res, next) => {
         sendUpdateRequired(res, appUpdate);
         return;
       }
+      if (out.code === 'STREAM_UNRESOLVED') {
+        res.status(out.transient ? 503 : 404).json({
+          ok: false,
+          error: 'STREAM_UNRESOLVED',
+        });
+        return;
+      }
       if (out.code === 'PREMIUM_REQUIRED') {
         res.status(403).json({
           ok: false,
@@ -174,6 +182,37 @@ publicRouter.post('/relay/license/:token', async (req, res, next) => {
     }
     res.setHeader('Cache-Control', 'no-store');
     await proxyLicenseRequest(token, req, res);
+  } catch (e) {
+    next(e);
+  }
+});
+
+/**
+ * Rewritten DASH/HLS manifests. No app-version check: ExoPlayer segment and
+ * manifest requests do not send X-App-Version. Segment URLs inside the body
+ * stay on the CDN.
+ */
+publicRouter.get('/channels/:channelId/play.mpd', async (req, res, next) => {
+  try {
+    const channelId = Number(req.params.channelId);
+    if (!isPlayableChannelId(channelId)) {
+      res.status(400).json({ ok: false, error: 'Invalid channel id' });
+      return;
+    }
+    await serveChannelManifest(channelId, 'mpd', res);
+  } catch (e) {
+    next(e);
+  }
+});
+
+publicRouter.get('/channels/:channelId/play.m3u8', async (req, res, next) => {
+  try {
+    const channelId = Number(req.params.channelId);
+    if (!isPlayableChannelId(channelId)) {
+      res.status(400).json({ ok: false, error: 'Invalid channel id' });
+      return;
+    }
+    await serveChannelManifest(channelId, 'm3u8', res);
   } catch (e) {
     next(e);
   }

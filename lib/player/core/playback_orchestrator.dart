@@ -12,6 +12,7 @@ import '../../services/player_engine.dart';
 import '../analytics/playback_analytics.dart';
 import 'playback_session.dart';
 import '../../screens/fullscreen_video_page.dart';
+import '../../utils/player_orientation.dart';
 import '../../player/flutter_playback_mode.dart';
 import '../../player/playback_http_headers.dart';
 import '../../player/stream_url_utils.dart';
@@ -97,6 +98,7 @@ class PlaybackOrchestrator {
         audioLanguage: audioLanguage,
         playerPolicy: policy,
       );
+      await PlayerOrientation.lockHomePortrait();
       return;
     }
 

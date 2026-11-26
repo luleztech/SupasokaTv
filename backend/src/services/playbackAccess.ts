@@ -1,8 +1,11 @@
 import { ensureChannelPlaybackHeaderColumns } from '../db/channelPlaybackHeaders';
 import { getPool } from '../db/pool';
 import { HttpError } from '../middleware/errorHandler';
-import { playbackHeadersForStreamUrl, withChannelRequestHeaders } from '../lib/cdnTokenHeaders';
-import { isEmbedApiPlayer, normalizeStreamUrl } from '../lib/streamUrl';
+import { isTokenizedCdnUrl, playbackHeadersForStreamUrl, withChannelRequestHeaders } from '../lib/cdnTokenHeaders';
+import { normalizeStreamUrl } from '../lib/streamUrl';
+import { env } from '../config/env';
+import { playerPolicy, presentResolvedMedia, sessionAliases } from '../lib/universalPlayback';
+import { resolveUniversal } from './universalResolver';
 import {
   buildAppUpdatePayload,
   fetchAppUpdateSettings,
@@ -11,27 +14,38 @@ import {
 import { checkDevice, deviceMayUseAccount, DEVICE_HEADER } from './deviceBinding';
 import { ensurePublicUserRow, getUserPremiumRecord, isValidPublicUserId, isPremiumUntilActive } from './userDirectory';
 import { reconcilePremiumForUser } from './unifiedPayments';
-import { resolveEmbedApi } from './embedApiResolver';
 import { createLicenseRelay } from './licenseRelay';
 
 export type PlaybackSessionPayload = {
   streamUrl: string;
+  url: string;
+  stream_url: string;
   drm: string;
+  drmType: string;
   clearKeyKidKey: string;
+  drmClearKey: string;
   licenseUrl: string;
   free: boolean;
   audioLanguage: string;
   playbackHeaders: Record<string, string>;
+  headers: Record<string, string>;
+  playerPolicy: ReturnType<typeof playerPolicy>;
 };
 
 export type PlaybackResolveResult =
   | { ok: true; session: PlaybackSessionPayload }
   | {
       ok: false;
-      code: 'UPDATE_REQUIRED' | 'PREMIUM_REQUIRED' | 'CHANNEL_NOT_FOUND' | 'CHANNEL_DISABLED';
+      code:
+        | 'UPDATE_REQUIRED'
+        | 'PREMIUM_REQUIRED'
+        | 'CHANNEL_NOT_FOUND'
+        | 'CHANNEL_DISABLED'
+        | 'STREAM_UNRESOLVED';
       updateRequired?: boolean;
       premiumRequired?: boolean;
       deviceMismatch?: boolean;
+      transient?: boolean;
     };
 
 function isPremiumActive(premiumUntilMs: number | null): boolean {
@@ -120,63 +134,59 @@ export async function resolvePlaybackForChannel(
     }
   }
 
-  // Serve the CDN URL directly with required Referer/Origin headers.
-  // Relaying every DASH segment through Railway trips the edge IP rate limit
-  // (429 "rate limited"), which then breaks admin login and other API calls.
-  let playbackUrl = streamUrl;
-  let drm = String(row.drm ?? 'none');
-  let licenseUrl = '';
-  let playbackHeaders = withChannelRequestHeaders(playbackHeadersForStreamUrl(streamUrl), {
+  const channelHeaders = {
     referer: row.referer,
     origin: row.origin,
     userAgent: row.user_agent,
-  });
+  };
+  const audioLanguage = normalizeChannelAudioLanguage(row.audio_language);
+  const free = row.free === true;
 
-  // embed.php?app=&key= (sokamax) — resolve mpdPath + Widevine license + nv-authorizations.
-  if (isEmbedApiPlayer(streamUrl)) {
-    const resolved = await resolveEmbedApi(streamUrl);
-    if (resolved) {
-      playbackUrl = resolved.streamUrl;
-      if (resolved.drmType) drm = resolved.drmType.toLowerCase();
-      playbackHeaders = {
-        ...playbackHeadersForStreamUrl(resolved.streamUrl),
-        ...withChannelRequestHeaders({}, {
-          referer: row.referer,
-          origin: row.origin,
-          userAgent: row.user_agent,
-        }),
-      };
-      // Media headers only — keep nv-authorizations server-side for the license relay
-      // (WebView/Shaka cannot send custom headers cross-origin).
-      for (const [k, v] of Object.entries(resolved.headers)) {
-        if (!v) continue;
-        if (k.toLowerCase() === 'nv-authorizations') continue;
-        playbackHeaders[k] = v;
-      }
-      if (resolved.drmType && resolved.licenseUrl) {
-        const drmHdrs: Record<string, string> = {};
-        for (const [k, v] of Object.entries(resolved.headers)) {
-          if (k.toLowerCase() === 'nv-authorizations' && v) drmHdrs[k] = v;
-        }
-        licenseUrl = Object.keys(drmHdrs).length
-          ? createLicenseRelay(resolved.licenseUrl, drmHdrs)
-          : resolved.licenseUrl;
-      }
-    }
+  // Direct CDN URLs stay on the CDN. Proxying every segment through this API
+  // rate-limits the service (429) and knocks out login and payments.
+  // Gateway URLs are resolved here. The phone only receives a playable URL.
+  const outcome = await resolveUniversal(streamUrl);
+  if (outcome.kind === 'unresolved') {
+    return { ok: false, code: 'STREAM_UNRESOLVED', transient: outcome.transient };
+  }
+  if (outcome.kind === 'resolved') {
+    const upstream = outcome.media.streamUrl;
+    const presented = presentResolvedMedia({
+      channelId,
+      apiOrigin: env.publicBaseUrl,
+      media: outcome.media,
+      tokenized: isTokenizedCdnUrl(upstream),
+      baseHeaders: {
+        ...playbackHeadersForStreamUrl(upstream),
+        ...withChannelRequestHeaders({}, channelHeaders),
+      },
+    });
+    const licenseUrl = presented.licenseRelay
+      ? createLicenseRelay(presented.licenseRelay.licenseUrl, presented.licenseRelay.headers)
+      : '';
+    const session = {
+      streamUrl: presented.streamUrl,
+      drm: presented.drm,
+      clearKeyKidKey: presented.clearKeyKidKey,
+      licenseUrl,
+      free,
+      audioLanguage,
+      playbackHeaders: presented.playbackHeaders,
+    };
+    return { ok: true, session: { ...session, ...sessionAliases(session) } };
   }
 
-  return {
-    ok: true,
-    session: {
-      streamUrl: playbackUrl,
-      drm,
-      clearKeyKidKey: String(row.clear_key_kid_key ?? ''),
-      licenseUrl,
-      free: row.free === true,
-      audioLanguage: normalizeChannelAudioLanguage(row.audio_language),
-      playbackHeaders,
-    },
+  const playbackHeaders = withChannelRequestHeaders(playbackHeadersForStreamUrl(streamUrl), channelHeaders);
+  const session = {
+    streamUrl,
+    drm: String(row.drm ?? 'none'),
+    clearKeyKidKey: String(row.clear_key_kid_key ?? ''),
+    licenseUrl: '',
+    free,
+    audioLanguage,
+    playbackHeaders,
   };
+  return { ok: true, session: { ...session, ...sessionAliases(session) } };
 }
 
 export async function assertSupportedAppClient(req: {

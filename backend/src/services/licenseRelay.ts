@@ -76,6 +76,12 @@ export async function proxyLicenseRequest(
     });
     clearTimeout(timer);
     const buf = Buffer.from(await upstream.arrayBuffer());
+    if (upstream.status >= 400) {
+      logger.warn(
+        { status: upstream.status, body: buf.subarray(0, 300).toString('utf8') },
+        'License relay upstream error',
+      );
+    }
     res.status(upstream.status);
     res.setHeader('Content-Type', 'application/octet-stream');
     res.setHeader('Access-Control-Allow-Origin', '*');

@@ -23,16 +23,18 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.ayubu.supasoka.domain.model.DrmType
 import com.ayubu.supasoka.domain.model.PlaybackState
 import com.ayubu.supasoka.domain.model.PlayerMode
+import com.ayubu.supasoka.domain.model.StreamQuality
 import com.ayubu.supasoka.domain.model.StreamSession
-import com.ayubu.supasoka.player.EmbedApiPlaybackResolver
 import com.ayubu.supasoka.player.GatewayPlaybackResolver
 import com.ayubu.supasoka.player.OrizonPlayerFactory
 import com.ayubu.supasoka.player.PlaybackPreferences
+import com.ayubu.supasoka.player.StreamFormatSniffer
 import com.ayubu.supasoka.player.StreamSessionBuilder
 import com.ayubu.supasoka.player.OrizonWebViewEngine
 import org.json.JSONArray
@@ -53,6 +55,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
         private const val STALE_SEGMENT_RELOAD_MS = 1_200L
         /** Cycle order shown on the zoom chip. */
         private val ZOOM_MODES = listOf("normal", "fill", "stretched", "contain")
+        private val QUALITY_OPTIONS = listOf("240p", "360p", "480p", "720p", "1080p")
     }
 
     private var player: ExoPlayer? = null
@@ -61,6 +64,8 @@ class OrizonPlayerActivity : AppCompatActivity() {
     private lateinit var webContainer: FrameLayout
     private lateinit var zoomChip: LinearLayout
     private lateinit var zoomLabel: TextView
+    private lateinit var qualityChip: LinearLayout
+    private lateinit var qualityLabel: TextView
     private lateinit var factory: OrizonPlayerFactory
     private lateinit var session: StreamSession
     private var playbackPreferences = PlaybackPreferences.current()
@@ -119,9 +124,13 @@ class OrizonPlayerActivity : AppCompatActivity() {
         webContainer = findViewById(R.id.webview_container)
         zoomChip = findViewById(R.id.zoom_chip)
         zoomLabel = findViewById(R.id.zoom_label)
+        qualityChip = findViewById(R.id.quality_chip)
+        qualityLabel = findViewById(R.id.quality_label)
         zoomMode = normalizeZoomMode(playbackPreferences.videoZoomMode)
         applyZoomMode(zoomMode, announce = false)
         zoomChip.setOnClickListener { cycleZoom() }
+        showQualityLabel(playbackPreferences.defaultQuality)
+        qualityChip.setOnClickListener { showQualityPicker() }
         playerView.setKeepContentOnPlayerReset(true)
         playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
         playerView.keepScreenOn = true
@@ -148,43 +157,70 @@ class OrizonPlayerActivity : AppCompatActivity() {
             },
         )
 
-        // embed.php?app=&key= (sokamax) — resolve JSON API before WebView gateway path.
-        if (EmbedApiPlaybackResolver.isEmbedApiPlayer(session.mpdUrl)) {
-            Thread({
-                val resolved = try {
-                    EmbedApiPlaybackResolver.resolve(session.mpdUrl)
-                } catch (e: Exception) {
-                    Log.w(TAG, "Embed API resolve error: ${e.message}")
-                    null
-                }
-                mainHandler.post {
-                    if (isFinishing) return@post
-                    if (resolved != null) {
-                        session = applyEmbedResolved(session, resolved)
-                        val fmt = if (resolved.isHls) {
-                            OrizonPlayerFactory.Format.HLS
-                        } else {
-                            OrizonPlayerFactory.Format.DASH
-                        }
-                        Log.i(TAG, "Embed API → Exo format=$fmt drm=${session.drmType}")
-                        enqueueFormats(fmt)
-                        startExo(fmt)
-                    } else {
-                        Log.w(TAG, "Embed API failed — WebView fallback")
-                        startWebView()
-                    }
-                }
-            }, "embed-api-resolve").start()
-            return
-        }
+        beginPlayback()
+    }
 
-        val classified = factory.lockedFormat(session.mpdUrl) ?: factory.classify(session.mpdUrl)
-        Log.i(TAG, "open classified=$classified url=${safeUrlForLogs(session.mpdUrl)}")
-        if (classified == OrizonPlayerFactory.Format.GATEWAY) {
-            startWebView()
-        } else {
+    /**
+     * Direct files start at once. Page links (embed.php, player.php, stream.php,
+     * html) are turned into an m3u8/mpd/mp4 first so the screen is not left on
+     * the website's own spinner.
+     */
+    private fun beginPlayback() {
+        val url = session.mpdUrl
+        val classified = factory.lockedFormat(url) ?: factory.classify(url)
+        Log.i(TAG, "open classified=$classified url=${safeUrlForLogs(url)}")
+        if (classified != OrizonPlayerFactory.Format.GATEWAY) {
             enqueueFormats(classified)
             startExo(classified)
+            return
+        }
+        Thread({
+            val resolved = try {
+                GatewayPlaybackResolver.resolve(session)
+            } catch (e: Exception) {
+                Log.w(TAG, "Gateway resolve error: ${e.message}")
+                null
+            }
+            val sniffed = if (resolved == null || resolved.streamUrl.isBlank()) {
+                try {
+                    StreamFormatSniffer.sniff(url, session.headers)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Stream sniff error: ${e.message}")
+                    null
+                }
+            } else {
+                null
+            }
+            mainHandler.post {
+                if (isFinishing) return@post
+                if (resolved != null && resolved.streamUrl.isNotBlank()) {
+                    session = applyEmbedResolved(session, resolved)
+                    val fmt = formatFor(session.mpdUrl, resolved.isHls)
+                    Log.i(TAG, "Gateway → Exo format=$fmt drm=${session.drmType}")
+                    enqueueFormats(fmt)
+                    startExo(fmt)
+                    return@post
+                }
+                if (sniffed != null) {
+                    Log.i(TAG, "Sniffed media format=$sniffed")
+                    enqueueFormats(sniffed)
+                    startExo(sniffed)
+                    return@post
+                }
+                Log.w(TAG, "No direct stream — WebView")
+                startWebView()
+            }
+        }, "gateway-resolve").start()
+    }
+
+    private fun formatFor(url: String, preferHls: Boolean): OrizonPlayerFactory.Format {
+        factory.lockedFormat(url)?.let { return it }
+        if (preferHls) return OrizonPlayerFactory.Format.HLS
+        val classified = factory.classify(url)
+        return if (classified == OrizonPlayerFactory.Format.GATEWAY) {
+            OrizonPlayerFactory.Format.HLS
+        } else {
+            classified
         }
     }
 
@@ -196,15 +232,24 @@ class OrizonPlayerActivity : AppCompatActivity() {
             key.equals("nv-authorizations", ignoreCase = true) ||
                 key.equals("Authorization", ignoreCase = true)
         }
+        val clearKeys = if (resolved.clearKeyRaw.isNotBlank()) {
+            StreamSessionBuilder.parseClearKeys(resolved.clearKeyRaw)
+        } else {
+            emptyList()
+        }
         val drmType = when {
+            clearKeys.isNotEmpty() -> DrmType.CLEARKEY
             resolved.drmType != null && resolved.drmType != DrmType.NONE -> resolved.drmType
             resolved.licenseUrl.isNotBlank() -> DrmType.WIDEVINE
             else -> base.drmType
         }
-        val drmData = if (licenseHdrs.isNotEmpty()) {
-            base.drmData.copy(headers = licenseHdrs)
-        } else {
-            base.drmData
+        val drmData = when {
+            clearKeys.isNotEmpty() -> base.drmData.copy(
+                keys = clearKeys,
+                headers = licenseHdrs.ifEmpty { base.drmData.headers },
+            )
+            licenseHdrs.isNotEmpty() -> base.drmData.copy(headers = licenseHdrs)
+            else -> base.drmData
         }
         return base.copy(
             mpdUrl = resolved.streamUrl,
@@ -236,6 +281,73 @@ class OrizonPlayerActivity : AppCompatActivity() {
             "contain" -> "contain"
             else -> "contain"
         }
+    }
+
+    private fun showQualityPicker() {
+        val current = normalizeQuality(playbackPreferences.defaultQuality)
+        val checked = QUALITY_OPTIONS.indexOf(current).let { if (it < 0) QUALITY_OPTIONS.indexOf("480p") else it }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.player_video_quality)
+            .setSingleChoiceItems(QUALITY_OPTIONS.toTypedArray(), checked) { dialog, which ->
+                applyQuality(QUALITY_OPTIONS[which])
+                dialog.dismiss()
+            }
+            .show()
+    }
+
+    private fun normalizeQuality(raw: String): String {
+        return when (raw.lowercase().trim()) {
+            "240", "240p" -> "240p"
+            "360", "360p" -> "360p"
+            "480", "480p", "" -> "480p"
+            "720", "720p" -> "720p"
+            "1080", "1080p" -> "1080p"
+            "auto" -> "auto"
+            else -> "480p"
+        }
+    }
+
+    private fun showQualityLabel(quality: String) {
+        val label = normalizeQuality(quality)
+        qualityLabel.text = if (label == "auto") {
+            getString(R.string.player_video_quality)
+        } else {
+            getString(R.string.player_video_quality_value, label)
+        }
+    }
+
+    private fun applyQuality(quality: String) {
+        val label = normalizeQuality(quality)
+        playbackPreferences = playbackPreferences.copy(defaultQuality = label)
+        PlaybackPreferences.update(
+            dataSaver = playbackPreferences.dataSaver,
+            defaultQuality = label,
+            videoZoomMode = playbackPreferences.videoZoomMode,
+        )
+        showQualityLabel(label)
+        player?.let { applyTrackQuality(it) }
+        webViewEngine?.setQuality(streamQualityFor(label), fromUser = true)
+        Toast.makeText(this, qualityLabel.text, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun streamQualityFor(quality: String): StreamQuality {
+        return when (normalizeQuality(quality)) {
+            "240p" -> StreamQuality.QUALITY_240P
+            "360p" -> StreamQuality.QUALITY_360P
+            "720p" -> StreamQuality.QUALITY_720P
+            "1080p" -> StreamQuality.QUALITY_1080P
+            "auto" -> StreamQuality.AUTO
+            else -> StreamQuality.QUALITY_480P
+        }
+    }
+
+    private fun applyTrackQuality(exo: ExoPlayer) {
+        val selector = exo.trackSelector as? DefaultTrackSelector ?: return
+        selector.parameters = selector.buildUponParameters()
+            .setMaxVideoSize(Int.MAX_VALUE, playbackPreferences.maxVideoHeight())
+            .setMaxVideoBitrate(playbackPreferences.maxVideoBitrate())
+            .setForceHighestSupportedBitrate(false)
+            .build()
     }
 
     private fun cycleZoom() {

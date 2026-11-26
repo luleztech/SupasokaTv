@@ -20,7 +20,9 @@ import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.ayubu.supasoka.domain.model.DrmType
@@ -39,6 +41,8 @@ class OrizonPlayerFactory(private val context: Context) {
         preferredAudioLanguage: String = "sw",
         preferences: PlaybackPreferences = PlaybackPreferences.current(),
     ): ExoPlayer {
+        // Deep buffers + slow ABR upswitch: stops 720↔1080 thrashing that
+        // reconfigures the decoder and scratches audio (AudioTrack underruns).
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 MIN_BUFFER_MS,
@@ -47,16 +51,32 @@ class OrizonPlayerFactory(private val context: Context) {
                 BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
             )
             .setPrioritizeTimeOverSizeThresholds(true)
-            .setBackBuffer(BACK_BUFFER_MS, false)
+            .setBackBuffer(BACK_BUFFER_MS, true)
             .build()
 
         val maxVideoHeight = preferences.maxVideoHeight()
-        val trackSelector = DefaultTrackSelector(context)
+        val maxVideoBitrate = preferences.maxVideoBitrate()
+        val trackSelector = DefaultTrackSelector(
+            context,
+            AdaptiveTrackSelection.Factory(
+                /* minDurationForQualityIncreaseMs= */ 15_000,
+                /* maxDurationForQualityDecreaseMs= */ 5_000,
+                /* minDurationToRetainAfterDiscardMs= */ 20_000,
+                /* bandwidthFraction= */ 0.65f,
+            ),
+        )
         trackSelector.parameters = trackSelector.buildUponParameters()
             .setPreferredAudioLanguage(preferredAudioLanguage.ifBlank { "sw" })
             .setMaxVideoSize(Int.MAX_VALUE, maxVideoHeight)
+            .setMaxVideoBitrate(maxVideoBitrate)
             .setForceHighestSupportedBitrate(false)
             .setTunnelingEnabled(false)
+            .build()
+
+        // Start near 480p so the first variant matches the default cap.
+        val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
+            .setInitialBitrateEstimate(INITIAL_BITRATE_ESTIMATE_BPS)
+            .setSlidingWindowMaxWeight(8)
             .build()
 
         val renderersFactory = DefaultRenderersFactory(context).apply {
@@ -64,10 +84,17 @@ class OrizonPlayerFactory(private val context: Context) {
             setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         }
 
+        Log.i(
+            TAG,
+            "createPlayer maxH=${maxVideoHeight}p maxBr=${maxVideoBitrate / 1000}kbps " +
+                "buffers=${MIN_BUFFER_MS}-${MAX_BUFFER_MS}ms",
+        )
+
         return ExoPlayer.Builder(context)
             .setRenderersFactory(renderersFactory)
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
+            .setBandwidthMeter(bandwidthMeter)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .setHandleAudioBecomingNoisy(true)
             .setSeekBackIncrementMs(10_000)
@@ -179,7 +206,7 @@ class OrizonPlayerFactory(private val context: Context) {
         val retries = DefaultLoadErrorHandlingPolicy(LOAD_ERROR_RETRY_COUNT)
         return when (format) {
             Format.DASH -> DashMediaSource.Factory(dataSource)
-                .setFallbackTargetLiveOffsetMs(30_000)
+                .setFallbackTargetLiveOffsetMs(12_000)
                 .setLoadErrorHandlingPolicy(retries)
             Format.HLS -> HlsMediaSource.Factory(dataSource)
                 .setAllowChunklessPreparation(true)
@@ -204,14 +231,14 @@ class OrizonPlayerFactory(private val context: Context) {
                     Format.PROGRESSIVE, Format.GATEWAY -> null
                 },
             )
-        if (format == Format.HLS) {
+        if (format == Format.HLS || format == Format.DASH) {
             builder.setLiveConfiguration(
                 MediaItem.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(HLS_LIVE_TARGET_OFFSET_MS)
-                    .setMinOffsetMs(HLS_LIVE_MIN_OFFSET_MS)
-                    .setMaxOffsetMs(HLS_LIVE_MAX_OFFSET_MS)
-                    .setMinPlaybackSpeed(HLS_LIVE_MIN_PLAYBACK_SPEED)
-                    .setMaxPlaybackSpeed(HLS_LIVE_MAX_PLAYBACK_SPEED)
+                    .setTargetOffsetMs(LIVE_TARGET_OFFSET_MS)
+                    .setMinOffsetMs(LIVE_MIN_OFFSET_MS)
+                    .setMaxOffsetMs(LIVE_MAX_OFFSET_MS)
+                    .setMinPlaybackSpeed(LIVE_MIN_PLAYBACK_SPEED)
+                    .setMaxPlaybackSpeed(LIVE_MAX_PLAYBACK_SPEED)
                     .build(),
             )
         }
@@ -308,6 +335,21 @@ class OrizonPlayerFactory(private val context: Context) {
         session.drmData.headers?.let { sessionHeaders.putAll(it) }
         sessionHeaders.putAll(session.headers)
         val headers = PlaybackHttpHeaders.merge(sessionHeaders, session.mpdUrl)
+        // Sokamax / embed resolvers often set Referer without Origin — fill it.
+        val referer = headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value
+        val hasOrigin = headers.keys.any { it.equals("Origin", true) }
+        if (!referer.isNullOrBlank() && !hasOrigin) {
+            runCatching {
+                val uri = android.net.Uri.parse(referer)
+                val scheme = uri.scheme?.takeIf { it.isNotBlank() } ?: return@runCatching
+                val host = uri.host?.takeIf { it.isNotBlank() } ?: return@runCatching
+                val port = when (uri.port) {
+                    -1, 80, 443 -> ""
+                    else -> ":${uri.port}"
+                }
+                headers["Origin"] = "$scheme://$host$port"
+            }
+        }
         if (session.token.isNotEmpty() &&
             headers.keys.none { it.equals("Authorization", ignoreCase = true) }
         ) {
@@ -319,21 +361,20 @@ class OrizonPlayerFactory(private val context: Context) {
 
     companion object {
         private const val TAG = "OrizonPlayerFactory"
-        // Enough buffered media that a slow segment fetch does not fall off the live window.
-        private const val MIN_BUFFER_MS = 10_000
-        private const val MAX_BUFFER_MS = 40_000
-        private const val BUFFER_FOR_PLAYBACK_MS = 1_800
-        private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 3_500
+        // Fast first frame at 360p; keep enough ahead buffer once playing.
+        private const val MIN_BUFFER_MS = 12_000
+        private const val MAX_BUFFER_MS = 35_000
+        private const val BUFFER_FOR_PLAYBACK_MS = 1_200
+        private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 3_000
         private const val BACK_BUFFER_MS = 0
-        // These bridges list about six 6s segments and publish the newest file
-        // before the CDN can serve it (404). Four seconds from the edge sits inside
-        // that missing file. Twelve seconds starts on the previous segment, which
-        // is already stored, and still leaves the oldest ones unused.
-        private const val HLS_LIVE_TARGET_OFFSET_MS = 12_000L
-        private const val HLS_LIVE_MIN_OFFSET_MS = 8_000L
-        private const val HLS_LIVE_MAX_OFFSET_MS = 24_000L
-        private const val HLS_LIVE_MIN_PLAYBACK_SPEED = 1f
-        private const val HLS_LIVE_MAX_PLAYBACK_SPEED = 1.05f
+        // ~480p initial estimate so the first selected rung matches the default cap.
+        private const val INITIAL_BITRATE_ESTIMATE_BPS = 1_600_000L
+        // Closer live edge = snappier join without chasing missing segments.
+        private const val LIVE_TARGET_OFFSET_MS = 10_000L
+        private const val LIVE_MIN_OFFSET_MS = 5_000L
+        private const val LIVE_MAX_OFFSET_MS = 28_000L
+        private const val LIVE_MIN_PLAYBACK_SPEED = 0.97f
+        private const val LIVE_MAX_PLAYBACK_SPEED = 1.03f
         private const val LOAD_ERROR_RETRY_COUNT = 6
     }
 }

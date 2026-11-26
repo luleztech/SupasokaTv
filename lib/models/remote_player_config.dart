@@ -44,14 +44,14 @@ class RemotePlayerConfig {
     final languages = json['languagesAllowed'];
     return RemotePlayerConfig(
       preferredEngine: json['preferredEngine']?.toString() ?? 'auto',
-      bufferMinMs: int.tryParse('${json['bufferMinMs']}') ?? 800,
-      bufferMaxMs: int.tryParse('${json['bufferMaxMs']}') ?? 12000,
-      initialBufferMs: int.tryParse('${json['initialBufferMs']}') ?? 1500,
+      bufferMinMs: int.tryParse('${json['bufferMinMs']}') ?? 12000,
+      bufferMaxMs: int.tryParse('${json['bufferMaxMs']}') ?? 35000,
+      initialBufferMs: int.tryParse('${json['initialBufferMs']}') ?? 1200,
       retryMax: int.tryParse('${json['retryMax']}') ?? 4,
       retryDelayMs: int.tryParse('${json['retryDelayMs']}') ?? 1200,
       reconnectEnabled: json['reconnectEnabled'] != false,
       autoPlay: json['autoPlay'] != false,
-      defaultQuality: json['defaultQuality']?.toString() ?? 'auto',
+      defaultQuality: json['defaultQuality']?.toString() ?? '480p',
       failoverToWebview: json['failoverToWebview'] != false,
       hardwareAcceleration: json['hardwareAcceleration'] != false,
       softwareDecodeFallback: json['softwareDecodeFallback'] != false,

@@ -67,6 +67,27 @@ export function isPlayableChannelId(id: number): boolean {
  * `embed.php?app=<n>&key=<k>` players (e.g. sokamax.live) — resolve via
  * `player.php?...&api=1` instead of scraping the JS shell page.
  */
+export type StreamClass = 'direct' | 'embed-api' | 'json-player' | 'stream-php';
+
+/** Direct media stays direct. Only real gateway URLs are resolved on the server. */
+export function classifyStreamUrl(raw: string): StreamClass {
+  const url = normalizeStreamUrl(raw);
+  if (!url) return 'direct';
+  if (isEmbedApiPlayer(url)) return 'embed-api';
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return 'direct';
+  }
+  const path = parsed.pathname.toLowerCase();
+  if (path.endsWith('player.php') && (parsed.searchParams.get('channel')?.trim() ?? '')) {
+    return 'json-player';
+  }
+  if (path.endsWith('stream.php')) return 'stream-php';
+  return 'direct';
+}
+
 export function isEmbedApiPlayer(playerUrl: string): boolean {
   const url = normalizeStreamUrl(playerUrl);
   if (!url) return false;

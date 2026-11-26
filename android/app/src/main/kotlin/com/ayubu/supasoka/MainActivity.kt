@@ -1,6 +1,7 @@
 package com.ayubu.supasoka
 
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -18,6 +19,7 @@ class MainActivity : FlutterActivity() {
         System.setProperty("java.net.preferIPv6Addresses", "false")
         super.onCreate(savedInstanceState)
         enableScreenshotBlocking()
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         // Warm WebView engine so gateway pages start faster.
         Handler(Looper.getMainLooper()).post {
             try {
@@ -29,6 +31,13 @@ class MainActivity : FlutterActivity() {
             } catch (_: Exception) {
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // The player activity forces landscape. Snap home back to portrait
+        // as soon as it closes, even if the phone is still held sideways.
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {

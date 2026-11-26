@@ -123,21 +123,21 @@ class ExoPlayerEngine(
     companion object {
         private const val TAG = "ExoPlayerEngine"
         
-        // Buffer configuration — prioritize continuity over fast-start to avoid scratch.
-        private const val MIN_BUFFER_MS = 25_000
-        private const val MAX_BUFFER_MS = 60_000
-        private const val BUFFER_FOR_PLAYBACK_MS = 4_500
-        private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 8_000
-        private const val BACK_BUFFER_MS = 10_000
+        // Fast start at capped 360p; keep a modest ahead buffer once playing.
+        private const val MIN_BUFFER_MS = 12_000
+        private const val MAX_BUFFER_MS = 35_000
+        private const val BUFFER_FOR_PLAYBACK_MS = 1_200
+        private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 3_000
+        private const val BACK_BUFFER_MS = 0
 
-        // AUTO soft-cap keeps WiFi stable; user can still pick 1080p manually.
-        private const val AUTO_MAX_HEIGHT = 720
-        private const val AUTO_MAX_BITRATE = 3_500_000
+        // AUTO soft-cap at 480p by default — higher rungs thrash audio on live DASH.
+        private const val AUTO_MAX_HEIGHT = 480
+        private const val AUTO_MAX_BITRATE = 2_000_000
 
-        // Soft live edge — enough headroom for WiFi jitter without chasing forever.
-        private const val LIVE_TARGET_OFFSET_MS = 15_000L
+        // Soft live edge — snappy join, enough headroom for WiFi jitter.
+        private const val LIVE_TARGET_OFFSET_MS = 10_000L
         private const val LIVE_MIN_OFFSET_MS = 4_000L
-        private const val LIVE_MAX_OFFSET_MS = 35_000L
+        private const val LIVE_MAX_OFFSET_MS = 28_000L
 
         // Timeout configuration — tolerate slow WiFi segments instead of hard-failing.
         private const val CONNECT_TIMEOUT_MS = 18_000

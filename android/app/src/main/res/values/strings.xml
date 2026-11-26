@@ -24,7 +24,9 @@
     <string name="player_chip_language">Lugha · Kiswahili</string>
     <string name="player_chip_language_en">Lugha · English</string>
     <string name="player_chip_quality">Ubora · %1$s</string>
-    <string name="player_chip_quality_default">Ubora · Auto</string>
+    <string name="player_chip_quality_default">video quality · 480p</string>
+    <string name="player_video_quality">video quality</string>
+    <string name="player_video_quality_value">video quality · %1$s</string>
     <string name="player_chip_switch">Badili Kituo</string>
     <string name="player_play_pause">Play / pause</string>
     <string name="player_buffering">Inapakia…</string>

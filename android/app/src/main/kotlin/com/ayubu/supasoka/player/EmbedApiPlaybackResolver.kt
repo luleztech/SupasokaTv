@@ -18,9 +18,13 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object EmbedApiPlaybackResolver {
     private const val TAG = "EmbedApiResolver"
-    private const val PACKAGE_NAME = "com.ayubu.supasoka"
+    private val PACKAGE_NAMES = listOf(
+        "com.ayubu.supasoka",
+        "com.washatv",
+        "com.nurhd.tv",
+    )
     private const val CACHE_TTL_MS = 60_000L
-    private const val TIMEOUT_MS = 15_000
+    private const val TIMEOUT_MS = 4_000
 
     private data class CacheEntry(
         val resolved: GatewayPlaybackResolver.Resolved,
@@ -71,29 +75,39 @@ object EmbedApiPlaybackResolver {
 
         Log.i(TAG, "Resolving embed API player: ${url.take(80)}")
 
-        val hdrs = mapOf(
-            "User-Agent" to
-                "Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) " +
-                    "Chrome/90.0.4430.91 Mobile Safari/537.36",
-            "Accept" to "application/json",
-            "X-Requested-With" to PACKAGE_NAME,
-            "Referer" to "$origin/",
-        )
-
-        val data = fetchJson(apiUrl, hdrs) ?: return null
-        if (!data.optBoolean("success", false)) {
-            val err = data.optString("error").ifBlank { data.optString("message") }
+        var data: JSONObject? = null
+        for (packageName in PACKAGE_NAMES) {
+            val hdrs = mapOf(
+                "User-Agent" to
+                    "Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) " +
+                        "Chrome/90.0.4430.91 Mobile Safari/537.36",
+                "Accept" to "application/json",
+                "X-Requested-With" to packageName,
+                "Referer" to "$origin/",
+            )
+            val attempt = fetchJson(apiUrl, hdrs) ?: continue
+            data = attempt
+            val stream = attempt.optString("mpdPath").trim()
+            if (attempt.optBoolean("success", false) && stream.isNotEmpty()) break
+            val err = attempt.optString("error").ifBlank { attempt.optString("message") }
+            Log.w(TAG, "Embed API package=$packageName rejected: ${err.take(80)}")
+        }
+        val payload = data
+        if (payload == null || !payload.optBoolean("success", false)) {
+            val err = payload?.optString("error").orEmpty().ifBlank {
+                payload?.optString("message").orEmpty()
+            }
             Log.e(TAG, "Embed API resolver: no stream (error=${err.take(120)})")
             return null
         }
-        val streamUrl = data.optString("mpdPath").trim()
+        val streamUrl = payload.optString("mpdPath").trim()
         if (streamUrl.isEmpty()) {
             Log.e(TAG, "Embed API resolver: missing mpdPath")
             return null
         }
 
-        val licenseUrl = data.optString("licenseUrl").trim()
-        val authXmlToken = data.optString("authXmlToken").trim()
+        val licenseUrl = payload.optString("licenseUrl").trim()
+        val authXmlToken = payload.optString("authXmlToken").trim()
         val isHls = streamUrl.lowercase().contains(".m3u8")
         val playbackHeaders = LinkedHashMap<String, String>().apply {
             put("User-Agent", "ExoPlayer")

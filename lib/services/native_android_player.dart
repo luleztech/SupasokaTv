@@ -33,6 +33,10 @@ class NativeAndroidPlayer {
 
     final fallbackJson = _encodeFallbackStreams(fallbackStreams);
 
+    final quality = playerPolicy?.defaultQuality.trim().isNotEmpty == true
+        ? playerPolicy!.defaultQuality.trim()
+        : '480p';
+
     await _channel.invokeMethod<void>('open', <String, dynamic>{
       'url': url,
       'channelId': ?channelId,
@@ -48,6 +52,7 @@ class NativeAndroidPlayer {
       if (playbackEngine != null && playbackEngine.isNotEmpty)
         'playbackEngine': playbackEngine,
       'audioLanguage': (audioLanguage == null || audioLanguage.isEmpty) ? 'sw' : audioLanguage,
+      'defaultQuality': quality,
       if (playerPolicy != null) 'playerPolicyJson': jsonEncode(_policyToMap(playerPolicy)),
     });
   }

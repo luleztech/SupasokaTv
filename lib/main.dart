@@ -68,6 +68,7 @@ Future<void> _startSupasoka() async {
   if (!kIsWeb) {
     MediaKit.ensureInitialized();
   }
+  await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
     statusBarIconBrightness: Brightness.light,

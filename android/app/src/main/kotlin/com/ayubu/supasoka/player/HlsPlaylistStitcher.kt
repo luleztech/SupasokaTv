@@ -2,6 +2,7 @@ package com.ayubu.supasoka.player
 
 import android.net.Uri
 import android.util.Log
+import com.ayubu.supasoka.ReachableNetwork
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -38,6 +39,8 @@ object HlsPlaylistStitcher {
 
     private val fetchClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(ReachableNetwork.dns)
+            .socketFactory(ReachableNetwork.socketFactory)
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)

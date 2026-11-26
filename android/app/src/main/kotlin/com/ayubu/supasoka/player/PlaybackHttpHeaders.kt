@@ -107,6 +107,21 @@ object PlaybackHttpHeaders {
         putHeader("User-Agent", merged["User-Agent"] ?: OrizonStreamClient.USER_AGENT)
         putHeader("Accept", merged["Accept"] ?: "*/*")
         putHeader("Connection", merged["Connection"] ?: "keep-alive")
+        // If a gateway/CDN Referer was applied without Origin, mirror it.
+        val refererVal = merged.entries.firstOrNull { it.key.equals("Referer", true) }?.value
+        val hasOrigin = merged.keys.any { it.equals("Origin", true) }
+        if (!refererVal.isNullOrBlank() && !hasOrigin) {
+            runCatching {
+                val uri = Uri.parse(refererVal)
+                val scheme = uri.scheme?.takeIf { it.isNotBlank() } ?: return@runCatching
+                val host = uri.host?.takeIf { it.isNotBlank() } ?: return@runCatching
+                val port = when (uri.port) {
+                    -1, 80, 443 -> ""
+                    else -> ":${uri.port}"
+                }
+                putHeader("Origin", "$scheme://$host$port")
+            }
+        }
         if (isDirectMediaUrl(streamUrl)) {
             val drop = merged.keys.filter { it.lowercase() in BROWSER_ONLY_HEADERS }
             drop.forEach { merged.remove(it) }

@@ -158,19 +158,11 @@ Future<void> _handlePlaybackResolve(
       await _handlePremiumRequired(context, channel);
       return;
     case PlaybackResolveCode.unavailable:
-      final retry = await resolveChannelPlayback(channel.id, bypassCache: true);
-      if (!context.mounted) return;
-      if (retry.code == PlaybackResolveCode.ok && retry.session != null) {
-        await _openResolvedPlayback(context, retry.session!, channel: channel);
-        return;
-      }
-      if (channel.free &&
-          normalizeStreamUrl(channel.streamUrl).isNotEmpty &&
-          !channelRequiresPlaybackResolve(channel)) {
+      if (normalizeStreamUrl(channel.streamUrl).isNotEmpty) {
         await _openQuickFromChannel(context, channel);
         return;
       }
-      _showNoStream(context, transient: retry.transient || resolved.transient);
+      _showNoStream(context, transient: resolved.transient);
       return;
     case PlaybackResolveCode.ok:
       await _openResolvedPlayback(context, resolved.session!, channel: channel);
@@ -271,24 +263,26 @@ Future<void> _openChannelNow(BuildContext context, Channel channel) async {
     return;
   }
 
-  // Paid or DRM channels must use the playback API — the public list strips
-  // ClearKey / license URLs and never carries paid stream links.
-  if (!channel.free || needsSecrets) {
-    final resolved = await _resolveWithFeedback(channel.id, bypassCache: true);
-    if (!context.mounted) return;
-    await _handlePlaybackResolve(context, channel, resolved);
-    return;
-  }
-
-  // Free, non-DRM: the list URL plays right now; refresh the session behind it.
+  // Free channels already carry their link (and ClearKey, when they have one).
+  // Open it now — m3u8, mpd, mp4, iptv, embed.php, and player pages are handled
+  // in the player. A server refresh must not sit on the loader first.
   final listUrl = normalizeStreamUrl(channel.streamUrl);
-  if (listUrl.isNotEmpty) {
+  if (channel.free &&
+      listUrl.isNotEmpty &&
+      (!needsSecrets || _playerCanOpenWithoutServer(listUrl))) {
     await _openQuickFromChannel(context, channel);
     unawaited(_refreshPlaybackAfterQuickOpen(channel));
     return;
   }
 
-  final resolved = await _resolveWithFeedback(channel.id, bypassCache: false);
+  // Paid channels, or a free file that still needs a license from the server.
+  final resolved = await _resolveWithFeedback(channel.id, bypassCache: true);
   if (!context.mounted) return;
   await _handlePlaybackResolve(context, channel, resolved);
+}
+
+/// Page links are resolved on the phone. A direct encrypted file still needs
+/// the server to attach the key.
+bool _playerCanOpenWithoutServer(String url) {
+  return isGatewayUrl(url) || useWebViewForUrl(url);
 }

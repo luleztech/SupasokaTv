@@ -1,11 +1,15 @@
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import type { Request, Response } from 'express';
 import { getPool } from '../db/pool';
 import { HttpError } from '../middleware/errorHandler';
 import { ensureChannelPlaybackHeaderColumns } from '../db/channelPlaybackHeaders';
 import { isTokenizedCdnUrl, playbackHeadersForStreamUrl, withChannelRequestHeaders } from '../lib/cdnTokenHeaders';
+import { logger } from '../lib/logger';
+import { BROWSER_UA } from '../lib/universalPlayback';
 import { normalizeStreamUrl } from '../lib/streamUrl';
 
-const RELAY_TIMEOUT_MS = 25_000;
+const RELAY_TIMEOUT_MS = 120_000;
 
 function normalizeUpstreamUrl(raw: string): string {
   const u = normalizeStreamUrl(raw);
@@ -93,19 +97,24 @@ export async function proxyRelayRequest(
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), RELAY_TIMEOUT_MS);
-  try {
-    const upstreamRes = await fetch(target, {
+  const pull = (requestHeaders: Record<string, string>) =>
+    fetch(target, {
       method: 'GET',
-      headers,
+      headers: requestHeaders,
       signal: controller.signal,
       redirect: 'follow',
     });
 
+  try {
+    let upstreamRes = await pull(headers);
+    if (upstreamRes.status === 403) {
+      await upstreamRes.arrayBuffer().catch(() => undefined);
+      upstreamRes = await pull({ ...headers, 'User-Agent': BROWSER_UA });
+    }
+
     res.status(upstreamRes.status);
     const contentType = upstreamRes.headers.get('content-type');
     if (contentType) res.setHeader('Content-Type', contentType);
-    const contentLength = upstreamRes.headers.get('content-length');
-    if (contentLength) res.setHeader('Content-Length', contentLength);
     const acceptRanges = upstreamRes.headers.get('accept-ranges');
     if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
     const contentRange = upstreamRes.headers.get('content-range');
@@ -114,7 +123,8 @@ export async function proxyRelayRequest(
 
     if (!upstreamRes.ok) {
       const errBody = await upstreamRes.text();
-      res.send(errBody);
+      logger.warn({ status: upstreamRes.status, target: target.slice(0, 96) }, 'Relay upstream error');
+      res.send(errBody.slice(0, 2000));
       return;
     }
 
@@ -131,8 +141,26 @@ export async function proxyRelayRequest(
       return;
     }
 
-    const buf = Buffer.from(await upstreamRes.arrayBuffer());
-    res.send(buf);
+    if (!upstreamRes.body) {
+      res.end();
+      return;
+    }
+    const nodeStream = Readable.fromWeb(upstreamRes.body as import('node:stream/web').ReadableStream);
+    nodeStream.on('error', (err) => {
+      logger.warn({ err }, 'Relay upstream stream error');
+      if (!res.writableEnded) res.destroy();
+    });
+    res.on('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
+    await pipeline(nodeStream, res);
+  } catch (err) {
+    logger.error({ err }, 'Relay failed');
+    if (!res.headersSent) {
+      res.status(502).json({ ok: false, error: 'Relay failed' });
+    } else if (!res.writableEnded) {
+      res.destroy();
+    }
   } finally {
     clearTimeout(timer);
   }
