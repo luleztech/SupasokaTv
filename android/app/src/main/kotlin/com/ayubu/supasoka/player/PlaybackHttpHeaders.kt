@@ -98,6 +98,13 @@ object PlaybackHttpHeaders {
         return headers
     }
 
+    private val GATEWAY_PAGE_HOSTS = listOf("mpilalivetv", "sokamax")
+
+    private fun isGatewayPageHeader(value: String): Boolean {
+        val host = runCatching { Uri.parse(value.trim()).host }.getOrNull()?.lowercase().orEmpty()
+        return host.isNotEmpty() && GATEWAY_PAGE_HOSTS.any { host.contains(it) }
+    }
+
     private fun isEmbedLike(url: String): Boolean =
         !isDirectMediaUrl(url) &&
             (url.contains(".php", ignoreCase = true) ||
@@ -142,6 +149,16 @@ object PlaybackHttpHeaders {
             drop.forEach { merged.remove(it) }
             val host = runCatching { Uri.parse(streamUrl.trim()).host }.getOrNull()?.lowercase().orEmpty()
             val isBareIp = host.matches(Regex("""^\d{1,3}(?:\.\d{1,3}){3}$"""))
+            // Referer/Origin naming an embed gateway page (nur.mpilalivetv.com, sokamax.live) make
+            // the real CDN answer 403 on the manifest AND every segment, so the picture never
+            // starts ("always loading"). The gateway page only matters to the gateway itself.
+            if (!isBareIp) {
+                merged.keys
+                    .filter { it.equals("Referer", true) || it.equals("Origin", true) }
+                    .filter { isGatewayPageHeader(merged[it].orEmpty()) }
+                    .toList()
+                    .forEach { merged.remove(it) }
+            }
             // Keep Referer/Origin for bare-IP IPTV (they 403 without it). Strip for named CDNs.
             if (host.isNotEmpty() && !isBareIp) {
                 val originKey = merged.keys.firstOrNull { it.equals("Origin", ignoreCase = true) }

@@ -79,8 +79,17 @@ async function fetchManifest(
   try {
     const first = await run(headers);
     if (first.status !== 403) return first;
-    const retryHeaders = { ...headers, 'User-Agent': BROWSER_UA };
-    return await run(retryHeaders);
+    // Some CDNs (mpilali/Azam on cdn77) 403 any request that carries the gateway page's
+    // Referer/Origin, yet serve the same manifest to a bare player request.
+    const bare: Record<string, string> = {};
+    for (const [k, v] of Object.entries(headers)) {
+      const key = k.toLowerCase();
+      if (key === 'referer' || key === 'origin') continue;
+      bare[k] = v;
+    }
+    const second = await run(bare);
+    if (second.status !== 403) return second;
+    return await run({ ...bare, 'User-Agent': BROWSER_UA });
   } catch (err) {
     logger.error({ err }, 'Manifest fetch failed');
     return null;
