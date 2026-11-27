@@ -34,10 +34,13 @@ import com.ayubu.supasoka.domain.model.StreamSession
 import com.ayubu.supasoka.player.GatewayPlaybackResolver
 import com.ayubu.supasoka.player.OrizonPlayerFactory
 import com.ayubu.supasoka.player.PlaybackPreferences
+import com.ayubu.supasoka.player.OrizonStreamClient
 import com.ayubu.supasoka.player.StreamFormatSniffer
 import com.ayubu.supasoka.player.StreamSessionBuilder
+import com.ayubu.supasoka.player.StreamUrlClassifier
 import com.ayubu.supasoka.player.OrizonWebViewEngine
 import org.json.JSONArray
+import java.util.concurrent.Executors
 
 /**
  * Orizon TV landscape player with format retry + WebView failover for gateway pages.
@@ -68,6 +71,10 @@ class OrizonPlayerActivity : AppCompatActivity() {
     private lateinit var qualityLabel: TextView
     private lateinit var factory: OrizonPlayerFactory
     private lateinit var session: StreamSession
+    private lateinit var loadingView: View
+    /** Original embed URL kept for WebView failover after gateway resolve. */
+    private var gatewayFallbackUrl: String = ""
+    private val resolveExecutor = Executors.newSingleThreadExecutor()
     private var playbackPreferences = PlaybackPreferences.current()
     private var zoomMode: String = "contain"
 
@@ -126,13 +133,16 @@ class OrizonPlayerActivity : AppCompatActivity() {
         zoomLabel = findViewById(R.id.zoom_label)
         qualityChip = findViewById(R.id.quality_chip)
         qualityLabel = findViewById(R.id.quality_label)
+        loadingView = findViewById(R.id.player_loading)
         zoomMode = normalizeZoomMode(playbackPreferences.videoZoomMode)
         applyZoomMode(zoomMode, announce = false)
         zoomChip.setOnClickListener { cycleZoom() }
         showQualityLabel(playbackPreferences.defaultQuality)
         qualityChip.setOnClickListener { showQualityPicker() }
         playerView.setKeepContentOnPlayerReset(true)
-        playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+        // Always show spinner while preparing — WHEN_PLAYING stays black if
+        // DRM/keys never reach STATE_BUFFERING.
+        playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
         playerView.keepScreenOn = true
         playerView.controllerAutoShow = true
         playerView.setShowPreviousButton(false)
@@ -157,33 +167,86 @@ class OrizonPlayerActivity : AppCompatActivity() {
             },
         )
 
-        beginPlayback()
+        // Draw the player screen (black + spinner) NOW; build ExoPlayer / DRM / start loading on
+        // the next loop turn so the window appears instantly instead of after the heavy setup.
+        mainHandler.post { beginPlayback() }
+    }
+
+    private fun showLoading() {
+        if (::loadingView.isInitialized) loadingView.visibility = View.VISIBLE
+    }
+
+    private fun hideLoading() {
+        if (::loadingView.isInitialized) loadingView.visibility = View.GONE
     }
 
     /**
      * Direct files start at once. Page links (embed.php, player.php, stream.php,
      * html) are turned into an m3u8/mpd/mp4 first so the screen is not left on
-     * the website's own spinner.
+     * the website's own spinner. Extension-less links are content-sniffed so
+     * Exo's very first attempt uses the right parser.
      */
     private fun beginPlayback() {
+        if (isFinishing) return
         val url = session.mpdUrl
         val classified = factory.lockedFormat(url) ?: factory.classify(url)
         Log.i(TAG, "open classified=$classified url=${safeUrlForLogs(url)}")
-        if (classified != OrizonPlayerFactory.Format.GATEWAY) {
-            enqueueFormats(classified)
-            startExo(classified)
+        if (classified == OrizonPlayerFactory.Format.GATEWAY ||
+            StreamUrlClassifier.needsWebPlayer(url)
+        ) {
+            resolveGatewayThenPlay()
             return
         }
-        Thread({
+        // Warm TCP + TLS to the stream host while the player is being built.
+        OrizonStreamClient.preconnect(url)
+        if (factory.needsProbe(url)) {
+            factory.detectFormatAsync(session) { sniffed ->
+                if (isFinishing) return@detectFormatAsync
+                Log.i(TAG, "sniffed format=$sniffed url=${safeUrlForLogs(session.mpdUrl)}")
+                val format = if (sniffed == OrizonPlayerFactory.Format.GATEWAY) {
+                    OrizonPlayerFactory.Format.HLS
+                } else {
+                    sniffed
+                }
+                enqueueFormats(format)
+                startExo(format)
+            }
+            return
+        }
+        enqueueFormats(classified)
+        startExo(classified)
+    }
+
+    /**
+     * Embed/gateway: resolve player.php JSON / HTML → ExoPlayer.
+     * WebView (original embed page) is the last resort only.
+     */
+    private fun resolveGatewayThenPlay() {
+        val embedUrl = session.mpdUrl
+        gatewayFallbackUrl = embedUrl
+        Log.i(TAG, "gateway resolve… url=${safeUrlForLogs(embedUrl)}")
+        // Build the player while the network resolve runs, so Exo is ready the moment the
+        // stream URL arrives (decoder/renderer setup no longer adds to the wait).
+        mainHandler.post {
+            if (!isFinishing && player == null && webViewEngine == null) {
+                try {
+                    ensurePlayer()
+                } catch (e: Exception) {
+                    Log.w(TAG, "pre-create player failed: ${e.message}")
+                }
+            }
+        }
+        val base = session
+        resolveExecutor.execute {
             val resolved = try {
-                GatewayPlaybackResolver.resolve(session)
+                GatewayPlaybackResolver.resolve(base)
             } catch (e: Exception) {
-                Log.w(TAG, "Gateway resolve error: ${e.message}")
+                Log.w(TAG, "gateway resolve failed: ${e.message}")
                 null
             }
             val sniffed = if (resolved == null || resolved.streamUrl.isBlank()) {
                 try {
-                    StreamFormatSniffer.sniff(url, session.headers)
+                    StreamFormatSniffer.sniff(embedUrl, base.headers)
                 } catch (e: Exception) {
                     Log.w(TAG, "Stream sniff error: ${e.message}")
                     null
@@ -194,9 +257,9 @@ class OrizonPlayerActivity : AppCompatActivity() {
             mainHandler.post {
                 if (isFinishing) return@post
                 if (resolved != null && resolved.streamUrl.isNotBlank()) {
-                    session = applyEmbedResolved(session, resolved)
+                    session = GatewayPlaybackResolver.toStreamSession(base, resolved)
                     val fmt = formatFor(session.mpdUrl, resolved.isHls)
-                    Log.i(TAG, "Gateway → Exo format=$fmt drm=${session.drmType}")
+                    Log.i(TAG, "gateway resolved drm=${session.drmType} → Exo format=$fmt")
                     enqueueFormats(fmt)
                     startExo(fmt)
                     return@post
@@ -207,10 +270,10 @@ class OrizonPlayerActivity : AppCompatActivity() {
                     startExo(sniffed)
                     return@post
                 }
-                Log.w(TAG, "No direct stream — WebView")
+                Log.w(TAG, "gateway resolve empty → WebView fallback")
                 startWebView()
             }
-        }, "gateway-resolve").start()
+        }
     }
 
     private fun formatFor(url: String, preferHls: Boolean): OrizonPlayerFactory.Format {
@@ -222,44 +285,6 @@ class OrizonPlayerActivity : AppCompatActivity() {
         } else {
             classified
         }
-    }
-
-    private fun applyEmbedResolved(
-        base: StreamSession,
-        resolved: GatewayPlaybackResolver.Resolved,
-    ): StreamSession {
-        val licenseHdrs = resolved.headers.filterKeys { key ->
-            key.equals("nv-authorizations", ignoreCase = true) ||
-                key.equals("Authorization", ignoreCase = true)
-        }
-        val clearKeys = if (resolved.clearKeyRaw.isNotBlank()) {
-            StreamSessionBuilder.parseClearKeys(resolved.clearKeyRaw)
-        } else {
-            emptyList()
-        }
-        val drmType = when {
-            clearKeys.isNotEmpty() -> DrmType.CLEARKEY
-            resolved.drmType != null && resolved.drmType != DrmType.NONE -> resolved.drmType
-            resolved.licenseUrl.isNotBlank() -> DrmType.WIDEVINE
-            else -> base.drmType
-        }
-        val drmData = when {
-            clearKeys.isNotEmpty() -> base.drmData.copy(
-                keys = clearKeys,
-                headers = licenseHdrs.ifEmpty { base.drmData.headers },
-            )
-            licenseHdrs.isNotEmpty() -> base.drmData.copy(headers = licenseHdrs)
-            else -> base.drmData
-        }
-        return base.copy(
-            mpdUrl = resolved.streamUrl,
-            licenseUrl = resolved.licenseUrl.ifBlank { base.licenseUrl },
-            token = resolved.authToken.ifBlank { base.token },
-            headers = resolved.headers,
-            drmType = drmType,
-            drmData = drmData,
-            playerMode = PlayerMode.EXO,
-        )
     }
 
     private fun readPlaybackPreferences(extras: Bundle): PlaybackPreferences {
@@ -403,13 +428,32 @@ class OrizonPlayerActivity : AppCompatActivity() {
         handlingError = false
         activeFormat = format
         try {
-            val exo = player ?: factory.createPlayer(
-                session.preferredAudioLanguage,
-                playbackPreferences,
-            ).also { created ->
-                created.addListener(object : Player.Listener {
+            val exo = ensurePlayer()
+            playerView.visibility = View.VISIBLE
+            webContainer.visibility = View.GONE
+            showLoading()
+            if (!soft && exo.mediaItemCount > 0) {
+                exo.stop()
+                exo.clearMediaItems()
+            }
+            factory.play(exo, session, format)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to start Exo format=$format", e)
+            retryOrFail()
+        }
+    }
+
+    /** Creates the ExoPlayer + listeners once; safe to call early (pre-create during resolve). */
+    private fun ensurePlayer(): ExoPlayer {
+        player?.let { return it }
+        return factory.createPlayer(
+            session.preferredAudioLanguage,
+            playbackPreferences,
+        ).also { created ->
+            created.addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(playbackState: Int) {
                         if (playbackState == Player.STATE_READY) {
+                            hideLoading()
                             playbackProven = true
                             sameFormatRetries = 0
                             playlistResetReloads = 0
@@ -424,26 +468,27 @@ class OrizonPlayerActivity : AppCompatActivity() {
                     override fun onPlayerError(error: PlaybackException) {
                         handlePlaybackError(error)
                     }
-                })
-                player = created
-                playerView.player = created
-            }
-            playerView.visibility = View.VISIBLE
-            webContainer.visibility = View.GONE
-            if (!soft && exo.mediaItemCount > 0) {
-                exo.stop()
-                exo.clearMediaItems()
-            }
-            factory.play(exo, session, format)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to start Exo format=$format", e)
-            retryOrFail()
+            })
+            player = created
+            playerView.player = created
         }
     }
 
     private fun startWebView() {
         handlingError = false
+        // After a gateway resolve, the session URL is the direct manifest. The page that
+        // produced it is the only thing a WebView can actually render.
+        if (gatewayFallbackUrl.isNotBlank() && gatewayFallbackUrl != session.mpdUrl) {
+            session = session.copy(
+                mpdUrl = gatewayFallbackUrl,
+                licenseUrl = "",
+                drmType = DrmType.NONE,
+                drmData = session.drmData.copy(keys = emptyList()),
+                playerMode = PlayerMode.WEB,
+            )
+        }
         Log.i(TAG, "failover → WebView url=${safeUrlForLogs(session.mpdUrl)}")
+        hideLoading()
         try {
             playerView.player = null
             player?.release()
@@ -634,16 +679,20 @@ class OrizonPlayerActivity : AppCompatActivity() {
             Log.w(TAG, "retry fallback url=${safeUrlForLogs(nextUrl)}")
             session = session.copy(mpdUrl = nextUrl)
             val classified = factory.lockedFormat(nextUrl) ?: factory.classify(nextUrl)
-            if (classified == OrizonPlayerFactory.Format.GATEWAY) {
-                startWebView()
+            if (classified == OrizonPlayerFactory.Format.GATEWAY ||
+                StreamUrlClassifier.needsWebPlayer(nextUrl)
+            ) {
+                resolveGatewayThenPlay()
             } else {
                 enqueueFormats(classified)
                 startExo(classified)
             }
             return
         }
+        // Resolved gateway stream exhausted → show the original embed page as the last resort.
         if (webViewEngine == null &&
-            factory.classify(session.mpdUrl) == OrizonPlayerFactory.Format.GATEWAY
+            (gatewayFallbackUrl.isNotBlank() ||
+                factory.classify(session.mpdUrl) == OrizonPlayerFactory.Format.GATEWAY)
         ) {
             startWebView()
             return
@@ -690,6 +739,7 @@ class OrizonPlayerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
+        resolveExecutor.shutdownNow()
         try {
             playerView.player = null
         } catch (_: Exception) {

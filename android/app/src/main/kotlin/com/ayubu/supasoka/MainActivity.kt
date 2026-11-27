@@ -139,6 +139,9 @@ class MainActivity : FlutterActivity() {
                 "updatePlayerConfig" -> {
                     @Suppress("UNCHECKED_CAST")
                     val args = call.arguments as? Map<String, Any?>
+                    if (args != null) {
+                        com.ayubu.supasoka.player.PlayerRuntimeConfig.applyFromArgs(args)
+                    }
                     val current = PlaybackPreferences.current()
                     PlaybackPreferences.update(
                         dataSaver = current.dataSaver,

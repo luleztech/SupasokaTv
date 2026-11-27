@@ -206,13 +206,33 @@ object GatewayStreamExtractor {
                 t.contains("xorkey") ||
                 t.contains("decryptkey")
         if (hasStreamPayload) return false
-        return t.contains("cf-challenge") ||
+        return looksLikeForbiddenPage(html) ||
+            t.contains("cf-challenge") ||
             t.contains("challenge-platform") ||
             t.contains("just a moment") ||
             t.contains("verify you are human") ||
+            t.contains("verify you are not a robot") ||
+            t.contains("not a robot") ||
             t.contains("attention required") ||
             t.contains("checking your browser") ||
             (t.contains("g-recaptcha") && t.contains("data-sitekey") && html.length < 12_000)
+    }
+
+    /** Gateway / WAF rejected the request (often after bot/reCAPTCHA scoring). */
+    fun looksLikeForbiddenPage(html: String): Boolean {
+        val t = html.lowercase()
+        if (t.isBlank()) return false
+        // Small error pages like the Cloudflare/IIS 403 shell we see from nur.mpilali…
+        val compact = html.length < 8_000
+        if (!compact) {
+            // Still catch an obvious full-page 403 title.
+            return t.contains("<title>") && t.contains("403") && t.contains("forbidden")
+        }
+        return (t.contains("403") && t.contains("forbidden")) ||
+            t.contains("access to this resource on the server is denied") ||
+            t.contains("access denied") && t.contains("403") ||
+            (t.contains("<h1") && t.contains(">403<")) ||
+            t.contains("error 403")
     }
 
     @Deprecated("Use looksLikeHardBotChallenge", ReplaceWith("looksLikeHardBotChallenge(html)"))

@@ -34,10 +34,17 @@ object StreamSessionBuilder {
 
         val headers = parseHeaders(headersJson)
 
-        // Backend sometimes ships keys without drmType — infer ClearKey when keys exist for manifests.
-        if (drmType == DrmType.NONE && clearKeyHex.isNotEmpty()) {
+        // mpilali / ClearKey: catalog often still says WIDEVINE with empty license while
+        // drmClearKey is present (or only keys are present). Prefer ClearKey over demoting to NONE.
+        val parsedClearKeys = parseClearKeysFromHex(clearKeyHex)
+        if (parsedClearKeys.isNotEmpty()) {
             val ul = url.lowercase()
-            if (ul.contains(".mpd") || ul.contains(".m3u8") || ul.contains(".m3u")) {
+            if (ul.contains(".mpd") ||
+                ul.contains(".m3u8") ||
+                ul.contains(".m3u") ||
+                ul.contains("manifest.php") ||
+                ul.contains("/api/channels/")
+            ) {
                 drmType = DrmType.CLEARKEY
             }
         }
@@ -46,23 +53,37 @@ object StreamSessionBuilder {
         if (drmType != DrmType.NONE && drmType != DrmType.CLEARKEY && licenseUrl.isEmpty()) {
             drmType = DrmType.NONE
         }
-        if (drmType == DrmType.CLEARKEY && parseClearKeysFromHex(clearKeyHex).isEmpty()) {
+        if (drmType == DrmType.CLEARKEY && parsedClearKeys.isEmpty()) {
             drmType = DrmType.NONE
         }
 
         val drmData = when (drmType) {
-            DrmType.CLEARKEY -> DrmData(keys = parseClearKeysFromHex(clearKeyHex), headers = null)
+            DrmType.CLEARKEY -> DrmData(keys = parsedClearKeys, headers = null)
             else -> DrmData(headers = null)
+        }
+
+        val playbackEngine = b.getString("playbackEngine")?.trim().orEmpty().lowercase()
+        val gatewayPage = isGatewayPage(url)
+        // Embed/gateway pages are not app-level DRM — resolve first, then attach DRM on the MPD.
+        val sessionDrmType = if (gatewayPage) DrmType.NONE else drmType
+        val sessionLicense = if (gatewayPage) "" else licenseUrl
+        val sessionDrmData = if (gatewayPage) DrmData(headers = null) else drmData
+        // Prefer Exo after gateway resolve; WebView is failover only.
+        val playerMode = when {
+            !gatewayPage -> PlayerMode.EXO
+            playbackEngine == "webview" || playbackEngine == "webplayer" || playbackEngine == "shaka" ->
+                PlayerMode.WEB
+            else -> PlayerMode.EXO
         }
 
         return StreamSession(
             mpdUrl = url,
-            licenseUrl = licenseUrl,
+            licenseUrl = sessionLicense,
             token = token,
             expiresAt = expiresAt,
-            playerMode = if (isGatewayPage(url)) PlayerMode.WEB else PlayerMode.EXO,
-            drmType = drmType,
-            drmData = drmData,
+            playerMode = playerMode,
+            drmType = sessionDrmType,
+            drmData = sessionDrmData,
             trialRemaining = 999_999,
             channelIsPremium = false,
             headers = headers,
@@ -75,7 +96,7 @@ object StreamSessionBuilder {
         return if (v == "en" || v.startsWith("en-") || v == "eng") "en" else "sw"
     }
 
-    private fun isGatewayPage(url: String): Boolean = StreamUrlClassifier.needsWebPlayer(url)
+    private fun isGatewayPage(url: String): Boolean = OrizonUrlClassifier.needsWebPlayer(url)
 
     private fun parseHeaders(json: String): Map<String, String> {
         if (json.isEmpty()) return emptyMap()
@@ -106,6 +127,12 @@ object StreamSessionBuilder {
         return b64.replace('+', '-').replace('/', '_').trimEnd('=')
     }
 
+    /** Parse `kid:key` / JSON clearkey payloads from PHP gateway pages. */
+    fun parseClearKeysFromGateway(raw: String): List<ClearKey> = parseClearKeysFromHex(raw)
+
+    /** Public ClearKey parser for gateway-extracted key payloads. */
+    fun parseClearKeys(raw: String): List<ClearKey> = parseClearKeysFromHex(raw)
+
     private fun parseClearKeysFromHex(raw: String): List<ClearKey> {
         if (raw.isEmpty()) return emptyList()
         val str = raw.trim()
@@ -129,9 +156,6 @@ object StreamSessionBuilder {
         // kid:key OR kid,key OR plain key
         return parseSingleClearKey(str)?.let { listOf(it) } ?: emptyList()
     }
-
-    /** Public ClearKey parser for gateway-extracted key payloads. */
-    fun parseClearKeys(raw: String): List<ClearKey> = parseClearKeysFromHex(raw)
 
     private fun parseJsonClearKeys(json: String): List<ClearKey>? {
         return try {

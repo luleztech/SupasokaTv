@@ -5,6 +5,8 @@ import android.net.Uri
 /** Mirrors Dart [playback_http_headers.dart]. */
 object PlaybackHttpHeaders {
 
+    private const val APP_PACKAGE = "com.ayubu.supasoka"
+
     private val BROWSER_ONLY_HEADERS = setOf(
         "sec-fetch-dest",
         "sec-fetch-mode",
@@ -17,32 +19,24 @@ object PlaybackHttpHeaders {
     )
 
     /**
-     * Direct playlists, files, IPTV live paths, and plain HTTP streams.
-     * Page headers (Origin, Referer of the stream host) make these servers return 403.
+     * Direct playlists and files. Page headers (Origin, Referer of the stream host,
+     * Sec-Fetch-Dest: document) make these HTTP(S) servers return 403.
      * `.php` gateways and `tok_<jwt>` CDNs are not direct media.
      */
     fun isDirectMediaUrl(rawUrl: String): Boolean {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return false
-        if (trimmed.contains(".php", ignoreCase = true)) return false
-        if (CdnTokenHeaders.isTokenizedCdnUrl(trimmed)) return false
         val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return false
-        val path = uri.path?.lowercase().orEmpty()
-        if (path.endsWith(".m3u8") ||
-            path.endsWith(".m3u") ||
-            path.endsWith(".mpd") ||
-            path.endsWith(".mp4") ||
-            path.endsWith(".m4v") ||
-            path.endsWith(".ts") ||
-            path.endsWith(".mkv") ||
-            path.endsWith(".webm")
-        ) {
-            return true
-        }
-        if (OrizonUrlClassifier.isLikelyIptvLiveUrl(trimmed)) return true
         val scheme = uri.scheme?.lowercase().orEmpty()
-        if (scheme == "http" && !isDocumentPath(path)) return true
-        return false
+        if (scheme != "http" && scheme != "https") return false
+        val path = uri.path?.lowercase().orEmpty()
+        // .php gateways (incl. manifest.php) keep page-style headers.
+        if (path.contains(".php")) return false
+        if (CdnTokenHeaders.refererOriginForUrl(trimmed) != null) return false
+        // Path extension, ?format=m3u8 style hints, tokenised paths (index.m3u8;jsessionid,
+        // /index.m3u8/), upper-case / percent-encoded names and raw IPTV panel links
+        // (http://ip:port/live/user/pass/1) are all direct media — never page headers.
+        return OrizonUrlClassifier.hasMediaSignature(trimmed)
     }
 
     fun defaultsForUrl(rawUrl: String): Map<String, String> {
@@ -50,20 +44,28 @@ object PlaybackHttpHeaders {
         if (trimmed.isEmpty()) return emptyMap()
         val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return emptyMap()
         if (uri.scheme.isNullOrBlank() || uri.host.isNullOrBlank()) return emptyMap()
-        if (!uri.scheme.equals("http", ignoreCase = true) &&
-            !uri.scheme.equals("https", ignoreCase = true)
-        ) return emptyMap()
 
         if (isDirectMediaUrl(trimmed)) {
             val headers = linkedMapOf(
-                "User-Agent" to OrizonStreamClient.USER_AGENT,
+                "User-Agent" to PlayerRuntimeConfig.pageUserAgent.ifBlank { OrizonStreamClient.USER_AGENT },
                 "Accept" to "*/*",
                 "Accept-Language" to "en-US,en;q=0.9,sw;q=0.8",
                 "Connection" to "keep-alive",
             )
+            // Bare-IP IPTV panels often 403 without a matching Referer.
+            val host = uri.host.orEmpty()
+            if (host.matches(Regex("""^\d{1,3}(?:\.\d{1,3}){3}$"""))) {
+                val port = when (uri.port) {
+                    -1, 80, 443 -> ""
+                    else -> ":${uri.port}"
+                }
+                val origin = "${uri.scheme}://$host$port"
+                headers["Referer"] = "$origin/"
+                headers["Origin"] = origin
+            }
             // Plain HTTP bridges reject the playlist unless the request names this app.
             if (uri.scheme.equals("http", ignoreCase = true)) {
-                headers["X-Requested-With"] = "com.ayubu.supasoka"
+                headers["X-Requested-With"] = APP_PACKAGE
             }
             return headers
         }
@@ -80,55 +82,68 @@ object PlaybackHttpHeaders {
         val headers = linkedMapOf(
             "Referer" to referer,
             "Origin" to origin,
-            "User-Agent" to OrizonStreamClient.USER_AGENT,
+            "User-Agent" to PlayerRuntimeConfig.pageUserAgent.ifBlank { OrizonStreamClient.USER_AGENT },
             "Connection" to "keep-alive",
             "Accept-Language" to "en-US,en;q=0.9,sw;q=0.8",
             "Accept" to
                 "text/html,application/xhtml+xml,application/xml;q=0.9," +
                 "application/dash+xml,application/vnd.apple.mpegurl;q=0.8,*/*;q=0.7",
         )
-        if (trimmed.contains(".php", ignoreCase = true)) {
-            headers["X-Requested-With"] = "com.ayubu.supasoka"
+        // Admin-managed package marker (Control Center → gateway policy).
+        if (OrizonUrlClassifier.shouldUseWebViewForUrl(trimmed) ||
+            trimmed.contains(".php", ignoreCase = true)
+        ) {
+            headers["X-Requested-With"] = PlayerRuntimeConfig.packageMarker()
         }
         return headers
     }
 
+    private fun isEmbedLike(url: String): Boolean =
+        !isDirectMediaUrl(url) &&
+            (url.contains(".php", ignoreCase = true) ||
+                OrizonUrlClassifier.shouldUseWebViewForUrl(url))
+
+    /**
+     * Defaults for [streamUrl] overlaid with [sessionHeaders] (API wins).
+     * - Header names are de-duplicated case-insensitively (`referer` vs `Referer`), last one wins.
+     * - Blank values are dropped.
+     * - `X-Requested-With` is pinned to the Washa package on embed/gateway hosts and removed
+     *   from direct media requests (CDNs 403 it); this app's own id is never sent.
+     */
     fun merge(sessionHeaders: Map<String, String>, streamUrl: String): LinkedHashMap<String, String> {
-        val merged = LinkedHashMap<String, String>()
-        fun putHeader(rawName: String, rawValue: String) {
-            val name = canonicalName(rawName.trim())
-            val value = rawValue.trim()
-            if (name.isEmpty() || value.isEmpty()) return
-            merged.keys.firstOrNull { it.equals(name, ignoreCase = true) }?.let(merged::remove)
-            merged[name] = value
+        val byLower = LinkedHashMap<String, Pair<String, String>>()
+        fun put(k: String, v: String) {
+            val key = k.trim()
+            val value = v.trim()
+            if (key.isEmpty() || value.isEmpty()) return
+            byLower[key.lowercase()] = key to value
         }
-        defaultsForUrl(streamUrl).forEach(::putHeader)
-        sessionHeaders.forEach(::putHeader)
-        putHeader("User-Agent", merged["User-Agent"] ?: OrizonStreamClient.USER_AGENT)
-        putHeader("Accept", merged["Accept"] ?: "*/*")
-        putHeader("Connection", merged["Connection"] ?: "keep-alive")
-        // If a gateway/CDN Referer was applied without Origin, mirror it.
-        val refererVal = merged.entries.firstOrNull { it.key.equals("Referer", true) }?.value
-        val hasOrigin = merged.keys.any { it.equals("Origin", true) }
-        if (!refererVal.isNullOrBlank() && !hasOrigin) {
-            runCatching {
-                val uri = Uri.parse(refererVal)
-                val scheme = uri.scheme?.takeIf { it.isNotBlank() } ?: return@runCatching
-                val host = uri.host?.takeIf { it.isNotBlank() } ?: return@runCatching
-                val port = when (uri.port) {
-                    -1, 80, 443 -> ""
-                    else -> ":${uri.port}"
-                }
-                putHeader("Origin", "$scheme://$host$port")
+        defaultsForUrl(streamUrl).forEach { (k, v) -> put(k, v) }
+        sessionHeaders.forEach { (k, v) -> put(k, v) }
+        if (!byLower.containsKey("user-agent")) put("User-Agent", OrizonStreamClient.USER_AGENT)
+        if (!byLower.containsKey("accept")) put("Accept", "*/*")
+        if (!byLower.containsKey("connection")) put("Connection", "keep-alive")
+
+        val direct = isDirectMediaUrl(streamUrl)
+        val plainHttp = streamUrl.trim().startsWith("http://", ignoreCase = true)
+        when {
+            // HTTPS CDNs 403 X-Requested-With; plain-HTTP bridges need this app's name.
+            direct -> if (!plainHttp) byLower.remove("x-requested-with")
+            isEmbedLike(streamUrl) -> put("X-Requested-With", PlayerRuntimeConfig.packageMarker())
+            else -> byLower["x-requested-with"]?.let { (_, v) ->
+                if (v.contains("supasoka", ignoreCase = true)) put("X-Requested-With", PlayerRuntimeConfig.packageMarker())
             }
         }
-        if (isDirectMediaUrl(streamUrl)) {
+
+        val merged = LinkedHashMap<String, String>()
+        byLower.values.forEach { (k, v) -> merged[k] = v }
+        if (direct) {
             val drop = merged.keys.filter { it.lowercase() in BROWSER_ONLY_HEADERS }
             drop.forEach { merged.remove(it) }
-            val host = runCatching { Uri.parse(streamUrl.trim()).host }.getOrNull()
-                ?.lowercase()
-                .orEmpty()
-            if (host.isNotEmpty()) {
+            val host = runCatching { Uri.parse(streamUrl.trim()).host }.getOrNull()?.lowercase().orEmpty()
+            val isBareIp = host.matches(Regex("""^\d{1,3}(?:\.\d{1,3}){3}$"""))
+            // Keep Referer/Origin for bare-IP IPTV (they 403 without it). Strip for named CDNs.
+            if (host.isNotEmpty() && !isBareIp) {
                 val originKey = merged.keys.firstOrNull { it.equals("Origin", ignoreCase = true) }
                 val refererKey = merged.keys.firstOrNull { it.equals("Referer", ignoreCase = true) }
                 if (originKey != null && merged[originKey].orEmpty().lowercase().contains(host)) {
@@ -141,27 +156,5 @@ object PlaybackHttpHeaders {
             merged["Accept"] = "*/*"
         }
         return merged
-    }
-
-    private fun isDocumentPath(path: String): Boolean {
-        return path.endsWith(".html") ||
-            path.endsWith(".htm") ||
-            path.endsWith(".asp") ||
-            path.endsWith(".aspx") ||
-            path.endsWith(".cgi") ||
-            path.endsWith(".jsp")
-    }
-
-    private fun canonicalName(name: String): String = when (name.lowercase()) {
-        "referer" -> "Referer"
-        "origin" -> "Origin"
-        "user-agent" -> "User-Agent"
-        "accept" -> "Accept"
-        "accept-language" -> "Accept-Language"
-        "authorization" -> "Authorization"
-        "content-type" -> "Content-Type"
-        "connection" -> "Connection"
-        "x-requested-with" -> "X-Requested-With"
-        else -> name
     }
 }

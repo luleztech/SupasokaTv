@@ -43,11 +43,33 @@ object PlaybackBrowserHeaders {
             if (audioLang == "en") "en-US,en;q=0.9,sw;q=0.8" else "sw-TZ,sw;q=0.9,en;q=0.8",
         )
         h.putIfAbsent("Connection", "keep-alive")
-        h.putIfAbsent("User-Agent", CHROME_MOBILE_UA)
+        h.putIfAbsent(
+            "User-Agent",
+            PlayerRuntimeConfig.pageUserAgent.ifBlank { CHROME_MOBILE_UA },
+        )
         h.putIfAbsent("Sec-Fetch-Dest", "document")
         h.putIfAbsent("Sec-Fetch-Mode", "navigate")
-        h.putIfAbsent("Sec-Fetch-Site", "none")
+        // same-origin when we already send Referer/Origin — "none" looks like a bot probe.
+        h.putIfAbsent(
+            "Sec-Fetch-Site",
+            if (referer.isNotEmpty() || origin.isNotEmpty()) "same-origin" else "none",
+        )
+        h.putIfAbsent("Sec-Fetch-User", "?1")
         h.putIfAbsent("Upgrade-Insecure-Requests", "1")
+        h.putIfAbsent(
+            "sec-ch-ua",
+            "\"Chromium\";v=\"124\", \"Google Chrome\";v=\"124\", \"Not-A.Brand\";v=\"99\"",
+        )
+        h.putIfAbsent("sec-ch-ua-mobile", "?1")
+        h.putIfAbsent("sec-ch-ua-platform", "\"Android\"")
+        // Admin-managed package marker (Control Center → gateway policy).
+        if (OrizonUrlClassifier.shouldUseWebViewForUrl(trimmed) ||
+            trimmed.contains(".php", ignoreCase = true)
+        ) {
+            h.keys.firstOrNull { it.equals("X-Requested-With", ignoreCase = true) }
+                ?.let { h.remove(it) }
+            h["X-Requested-With"] = PlayerRuntimeConfig.packageMarker()
+        }
         return h
     }
 }

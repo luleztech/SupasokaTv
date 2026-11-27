@@ -5,13 +5,11 @@ package com.ayubu.supasoka.player
  */
 object StreamUrlClassifier {
 
-    fun needsWebPlayer(url: String): Boolean {
-        val u = url.trim()
-        if (u.isEmpty()) return false
-        if (hasObviousM3u8(u) || hasObviousMpd(u) || hasObviousTs(u)) return false
-        if (isLikelyIptvLiveUrl(u)) return false
-        return isPhpLikeUrl(u) || isLikelyGatewayUrl(u)
-    }
+    /**
+     * Single source of truth is [OrizonUrlClassifier] (same rules as EaMax): extension is read
+     * from the URL path only, `manifest.php` is DASH media, and IPTV links are never gateways.
+     */
+    fun needsWebPlayer(url: String): Boolean = OrizonUrlClassifier.needsWebPlayer(url)
 
     fun hasObviousM3u8(url: String) = url.lowercase().contains(".m3u8")
 

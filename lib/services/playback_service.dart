@@ -80,10 +80,16 @@ String _normalizedDrmLabel(String raw) =>
 
 /// Public channel list omits DRM secrets — those channels need `/playback` first.
 bool channelRequiresPlaybackResolve(Channel channel) {
-  final drm = _normalizedDrmLabel(channel.drm);
-  if (drm != 'none' && drm.isNotEmpty) return true;
+  final url = normalizeStreamUrl(channel.streamUrl);
   // embed.php?app=&key= (sokamax) — server resolves MPD + Widevine license relay.
-  return EmbedApiResolver.isEmbedApiPlayer(normalizeStreamUrl(channel.streamUrl));
+  if (EmbedApiResolver.isEmbedApiPlayer(url)) return true;
+  final drm = _normalizedDrmLabel(channel.drm);
+  if (drm == 'none' || drm.isEmpty) return false;
+  // Free ClearKey already ships the key in public config — play without waiting.
+  if (drm == 'clearkey' && channel.clearKeyKidKey.trim().isNotEmpty) {
+    return false;
+  }
+  return true;
 }
 
 /// True when a session advertises DRM but is missing keys/license from the API.
@@ -312,8 +318,13 @@ Future<PlaybackResolveResult> _fetchChannelPlaybackOnce(
         playbackHeaders: _playbackHeadersFromJson(j['playbackHeaders']),
       ),
     );
-  } catch (_) {
+  } catch (e) {
     // Timeout / socket error: the request never got an answer about the channel.
+    assert(() {
+      // ignore: avoid_print
+      print('Supasoka playback fetch failed: $e');
+      return true;
+    }());
     return PlaybackResolveResult.unavailable(transient: true);
   }
 }
