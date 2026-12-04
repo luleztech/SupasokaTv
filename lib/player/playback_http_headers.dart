@@ -25,6 +25,14 @@ const _browserOnlyHeaders = {
   'sec-ch-ua-platform',
 };
 
+const _gatewayPageHosts = ['mpilalivetv', 'sokamax'];
+final _ipv4Host = RegExp(r'^\d{1,3}(?:\.\d{1,3}){3}$');
+
+bool _isGatewayPageHeader(String value) {
+  final host = Uri.tryParse(value.trim())?.host.toLowerCase() ?? '';
+  return host.isNotEmpty && _gatewayPageHosts.any(host.contains);
+}
+
 final _iptvPortPath = RegExp(
   r'^https?://[^/]+:\d{2,5}/(live|stream|play|hls|iptv|channel|ch)/',
   caseSensitive: false,
@@ -182,7 +190,7 @@ Map<String, String> mergePlaybackHeaders(
       putHeader(key.toString(), value?.toString() ?? '');
     });
   }
-  // Never let a wrong package marker through — gateways only accept Washa's.
+  // Never let a wrong package marker through — gateways identify Supasoka.
   final lowerUrl = streamUrl.toLowerCase();
   final requiresAppMarker =
       lowerUrl.contains('.php') ||
@@ -261,6 +269,16 @@ Map<String, String> mergePlaybackHeaders(
   }
   for (final name in enforcedIdentityHeaders) {
     putHeader(name, playbackAppPackageMarker);
+  }
+  if (isDirectMediaUrl(streamUrl)) {
+    final host = Uri.tryParse(streamUrl.trim())?.host.toLowerCase() ?? '';
+    if (host.isNotEmpty && !_ipv4Host.hasMatch(host)) {
+      merged.removeWhere((key, value) {
+        final lowerKey = key.toLowerCase();
+        return (lowerKey == 'referer' || lowerKey == 'origin') &&
+            _isGatewayPageHeader(value);
+      });
+    }
   }
   return merged;
 }

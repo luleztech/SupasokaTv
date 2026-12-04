@@ -25,6 +25,8 @@ object PlaybackHttpHeaders {
         "sec-ch-ua-mobile",
         "sec-ch-ua-platform",
     )
+    private val gatewayPageHosts = listOf("mpilalivetv", "sokamax")
+    private val ipv4Host = Regex("""^\d{1,3}(?:\.\d{1,3}){3}$""")
 
     private val iptvPortPath = Regex(
         """^https?://[^/]+:\d{2,5}/(live|stream|play|hls|iptv|channel|ch)/""",
@@ -180,7 +182,31 @@ object PlaybackHttpHeaders {
         }
         enforcedIdentityHeaders.forEach { name -> putHeader(name, APP_PACKAGE) }
         putHeader("User-Agent", merged["User-Agent"] ?: USER_AGENT)
+        if (isDirectMediaUrl(streamUrl)) {
+            val host = runCatching { Uri.parse(streamUrl.trim()).host }
+                .getOrNull()
+                ?.lowercase()
+                .orEmpty()
+            if (host.isNotEmpty() && !ipv4Host.matches(host)) {
+                val gatewayHeaders = merged.entries
+                    .filter { (name, value) ->
+                        (name.equals("Referer", ignoreCase = true) ||
+                            name.equals("Origin", ignoreCase = true)) &&
+                            isGatewayPageHeader(value)
+                    }
+                    .map { it.key }
+                gatewayHeaders.forEach(merged::remove)
+            }
+        }
         return merged
+    }
+
+    private fun isGatewayPageHeader(value: String): Boolean {
+        val host = runCatching { Uri.parse(value.trim()).host }
+            .getOrNull()
+            ?.lowercase()
+            .orEmpty()
+        return host.isNotEmpty() && gatewayPageHosts.any { host.contains(it) }
     }
 
     private fun isLikelyIptvLiveUrl(url: String): Boolean {

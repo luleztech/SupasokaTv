@@ -91,6 +91,38 @@ void main() {
     expect(headers['x-package-id'], 'com.ayubu.supasoka');
   });
 
+  test('direct CDN media drops gateway page Referer and Origin', () {
+    final headers =
+        mergePlaybackHeaders('https://cdn.example/live/index.m3u8', {
+          'Referer': 'https://nur.mpilalivetv.com/player.php?id=1',
+          'Origin': 'https://sokamax.live',
+        });
+
+    expect(headers.containsKey('Referer'), isFalse);
+    expect(headers.containsKey('Origin'), isFalse);
+  });
+
+  test('direct media keeps custom non-gateway Referer and Origin', () {
+    final headers = mergePlaybackHeaders(
+      'https://cdn.example/live/index.m3u8',
+      {'Referer': 'https://tv.example/live/', 'Origin': 'https://tv.example'},
+    );
+
+    expect(headers['Referer'], 'https://tv.example/live/');
+    expect(headers['Origin'], 'https://tv.example');
+  });
+
+  test('bare-IP IPTV media keeps configured gateway headers', () {
+    final headers =
+        mergePlaybackHeaders('http://192.0.2.10:8080/live/channel', {
+          'Referer': 'https://nur.mpilalivetv.com/player.php?id=1',
+          'Origin': 'https://sokamax.live',
+        });
+
+    expect(headers['Referer'], 'https://nur.mpilalivetv.com/player.php?id=1');
+    expect(headers['Origin'], 'https://sokamax.live');
+  });
+
   test('browser playback user-agent matches the shared player headers', () {
     expect(kBrowserPlaybackUserAgent, playbackChromeUserAgent);
   });
