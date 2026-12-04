@@ -560,15 +560,10 @@ class _PlayerScreenState extends State<PlayerScreen>
 
         final isWebEmbed =
             src.playerEngine == 'webview' || isGatewayPlaybackUrl(src.url);
-        final isNative =
-            !kIsWeb &&
-            defaultTargetPlatform == TargetPlatform.android &&
-            (src.playerEngine == 'exoplayer' ||
-                (!isWebEmbed &&
-                    (src.url.contains('.m3u8') ||
-                        src.url.contains('.mpd') ||
-                        src.url.contains('.mp4') ||
-                        src.url.contains('.ts'))));
+        final isNative = shouldUseNativeStreamPlayer(
+          src,
+          isAndroid: !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
+        );
         final playerSessionKey = Object.hash(
           src.drm,
           src.clearKey,

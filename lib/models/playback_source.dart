@@ -173,3 +173,21 @@ Future<PlaybackSource> preparePlaybackSource(PlaybackSource source) async {
     headers: mergePlaybackHeaders(resolved.streamUrl, merged),
   );
 }
+
+bool shouldUseNativeStreamPlayer(
+  PlaybackSource source, {
+  required bool isAndroid,
+}) {
+  if (!isAndroid ||
+      source.url.trim().isEmpty ||
+      source.playerEngine == 'webview' ||
+      isGatewayPlaybackUrl(source.url)) {
+    return false;
+  }
+  final lowerUrl = source.url.toLowerCase();
+  return source.playerEngine == 'exoplayer' ||
+      lowerUrl.contains('.m3u8') ||
+      lowerUrl.contains('.mpd') ||
+      lowerUrl.contains('.mp4') ||
+      lowerUrl.contains('.ts');
+}

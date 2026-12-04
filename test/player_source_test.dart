@@ -43,6 +43,31 @@ void main() {
       expect((await preparePlaybackSource(source)).url, source.url);
     });
 
+    test('gateway page uses WebView despite the default exoplayer engine', () {
+      const source = PlaybackSource(
+        title: 'Gateway',
+        subtitle: 'Sports',
+        gradient: [Colors.black, Colors.green],
+        isChannel: true,
+        url: 'https://tv.example/player.php?id=1',
+      );
+
+      expect(shouldUseNativeStreamPlayer(source, isAndroid: true), isFalse);
+    });
+
+    test('direct HLS stream uses native player on Android', () {
+      const source = PlaybackSource(
+        title: 'Direct',
+        subtitle: 'Sports',
+        gradient: [Colors.black, Colors.green],
+        isChannel: true,
+        url: 'https://cdn.example/live/index.m3u8',
+      );
+
+      expect(shouldUseNativeStreamPlayer(source, isAndroid: true), isTrue);
+      expect(shouldUseNativeStreamPlayer(source, isAndroid: false), isFalse);
+    });
+
     test('fromChannel parses inline headers and DRM', () {
       const ch = Channel(
         id: 7,
