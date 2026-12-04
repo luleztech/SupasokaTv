@@ -116,6 +116,24 @@ void main() {
     expect(headers['x-package-id'], 'com.ayubu.supasoka');
   });
 
+  test('WebView identity headers replace conflicting app markers', () {
+    final headers = withSupasokaAppIdentity({
+      'x-requested-with': 'com.jamboplus',
+      'x-package-id': 'com.washatv',
+      'Accept': '*/*',
+    });
+
+    expect(headers['Accept'], '*/*');
+    expect(headers['X-Requested-With'], 'com.ayubu.supasoka');
+    expect(headers['x-package-id'], 'com.ayubu.supasoka');
+    expect(headers['x-app-package'], 'com.ayubu.supasoka');
+    expect(headers['X-Package-Name'], 'com.ayubu.supasoka');
+    expect(
+      headers.keys.where((key) => key.toLowerCase() == 'x-requested-with'),
+      ['X-Requested-With'],
+    );
+  });
+
   test('direct CDN media drops gateway page Referer and Origin', () {
     final headers =
         mergePlaybackHeaders('https://cdn.example/live/index.m3u8', {

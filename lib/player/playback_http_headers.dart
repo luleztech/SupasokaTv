@@ -14,6 +14,25 @@ const _appIdentityHeaderNames = [
   'X-Package-Name',
 ];
 
+Map<String, String> withSupasokaAppIdentity(
+  Map<String, String> headers, {
+  bool includeAliases = true,
+}) {
+  final normalized = Map<String, String>.from(headers)
+    ..removeWhere(
+      (name, _) => _appIdentityHeaderNames.any(
+        (identityName) => name.toLowerCase() == identityName.toLowerCase(),
+      ),
+    );
+  final names = includeAliases
+      ? _appIdentityHeaderNames
+      : const ['X-Requested-With'];
+  for (final name in names) {
+    normalized[name] = playbackAppPackageMarker;
+  }
+  return normalized;
+}
+
 const _browserOnlyHeaders = {
   'sec-fetch-dest',
   'sec-fetch-mode',

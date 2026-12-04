@@ -18,7 +18,7 @@ typedef StreamStateCallback =
     });
 
 class WebStreamController {
-  static const _native = MethodChannel('jamboplus/native_player');
+  static const _native = MethodChannel('supasoka/native_player');
 
   InAppWebViewController? _web;
   bool useNative = false;
@@ -344,8 +344,12 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
     final userAgent =
         _headerValue(headers, 'User-Agent') ?? playbackChromeUserAgent;
     final pageOrigin = Uri.tryParse(resolvedUrl)?.origin ?? '';
+    // Let gateway pages use WebView's cookie/session store; proxy only direct
+    // media requests that need the app-side CORS bridge.
     final canInterceptRequests =
-        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        _isMediaStream;
 
     final settings = InAppWebViewSettings(
       javaScriptEnabled: true,
@@ -533,7 +537,7 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
       );
     }
 
-    final headers = <String, dynamic>{
+    final headers = <String, String>{
       ...widget.source.headers,
       'User-Agent': userAgent,
       'Accept':
@@ -544,7 +548,6 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
           _requestHeader(request.headers, 'referer') ??
           _headerValue(widget.source.headers, 'Referer') ??
           '$pageOrigin/',
-      'X-Requested-With': playbackAppPackageMarker,
     };
     if (allowOrigin.isNotEmpty) {
       headers['Origin'] =
@@ -552,11 +555,18 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
     }
     final range = _requestHeader(request.headers, 'range');
     if (range != null) headers['Range'] = range;
+    final requestHeaders = withSupasokaAppIdentity(
+      headers,
+      includeAliases: false,
+    );
 
     try {
       final response = await _streamProxy.get<List<int>>(
         target.toString(),
-        options: Options(responseType: ResponseType.bytes, headers: headers),
+        options: Options(
+          responseType: ResponseType.bytes,
+          headers: requestHeaders,
+        ),
       );
       final bytes = Uint8List.fromList(response.data ?? const <int>[]);
       final rawType =
@@ -1393,7 +1403,7 @@ Map<String, String> _webViewLoadHeaders(
         entry.key: entry.value,
   };
   if (!_isPublicEmbedService(targetUri)) {
-    result.putIfAbsent('X-Requested-With', () => playbackAppPackageMarker);
+    return withSupasokaAppIdentity(result);
   }
   return result;
 }

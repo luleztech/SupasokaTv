@@ -36,7 +36,7 @@ class NativeStreamPlayer extends StatefulWidget {
 
 class _NativeStreamPlayerState extends State<NativeStreamPlayer> {
   static final _events = const EventChannel(
-    'jamboplus/native_player_events',
+    'supasoka/native_player_events',
   ).receiveBroadcastStream().asBroadcastStream();
 
   StreamSubscription<dynamic>? _subscription;

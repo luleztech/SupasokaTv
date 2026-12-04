@@ -692,8 +692,8 @@ class NativeStreamPlayer(
 
     companion object {
         private const val TAG = "JamboPlayer"
-        private const val METHOD = "jamboplus/native_player"
-        private const val EVENTS = "jamboplus/native_player_events"
+        private const val METHOD = "supasoka/native_player"
+        private const val EVENTS = "supasoka/native_player_events"
         private const val MIN_BUFFER_MS = 45_000
         private const val MAX_BUFFER_MS = 90_000
         private const val BUFFER_FOR_PLAYBACK_MS = 500
