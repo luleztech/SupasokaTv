@@ -116,6 +116,38 @@ void main() {
     expect(headers['x-package-id'], 'com.ayubu.supasoka');
   });
 
+  test(
+    'media requests omit transport-managed headers from defaults and API',
+    () {
+      final headers =
+          mergePlaybackHeaders('https://cdn.example/live/index.m3u8', {
+            'Connection': 'close',
+            'keep-alive': 'timeout=5',
+            'Transfer-Encoding': 'chunked',
+            'Upgrade': 'h2c',
+            'Authorization': 'token',
+          });
+
+      expect(
+        headers.keys.map((key) => key.toLowerCase()),
+        isNot(
+          contains(
+            anyOf(
+              'connection',
+              'keep-alive',
+              'proxy-connection',
+              'te',
+              'trailer',
+              'transfer-encoding',
+              'upgrade',
+            ),
+          ),
+        ),
+      );
+      expect(headers['Authorization'], 'token');
+    },
+  );
+
   test('WebView identity headers replace conflicting app markers', () {
     final headers = withSupasokaAppIdentity({
       'x-requested-with': 'com.jamboplus',

@@ -44,6 +44,16 @@ const _browserOnlyHeaders = {
   'sec-ch-ua-platform',
 };
 
+const _transportManagedHeaders = {
+  'connection',
+  'keep-alive',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+};
+
 const _gatewayPageHosts = ['mpilalivetv', 'sokamax'];
 final _ipv4Host = RegExp(r'^\d{1,3}(?:\.\d{1,3}){3}$');
 
@@ -144,7 +154,6 @@ Map<String, String> playbackHttpHeaders(String rawUrl) {
       'User-Agent': playbackChromeUserAgent,
       'Accept': '*/*',
       'Accept-Language': 'en-US,en;q=0.9,sw;q=0.8',
-      'Connection': 'keep-alive',
     };
     if (parsed.scheme == 'http') {
       headers['X-Requested-With'] = playbackAppPackageMarker;
@@ -161,7 +170,6 @@ Map<String, String> playbackHttpHeaders(String rawUrl) {
     'Referer': referer,
     'Origin': origin,
     'User-Agent': playbackChromeUserAgent,
-    'Connection': 'keep-alive',
     'Accept-Language': 'en-US,en;q=0.9,sw;q=0.8',
     'Accept':
         'text/html,application/xhtml+xml,application/xml;q=0.9,application/dash+xml,application/vnd.apple.mpegurl;q=0.8,*/*;q=0.7',
@@ -243,7 +251,9 @@ Map<String, String> mergePlaybackHeaders(
   }
   if (isDirectMediaUrl(streamUrl)) {
     merged.removeWhere(
-      (key, _) => _browserOnlyHeaders.contains(key.toLowerCase()),
+      (key, _) =>
+          _browserOnlyHeaders.contains(key.toLowerCase()) ||
+          _transportManagedHeaders.contains(key.toLowerCase()),
     );
     final host = Uri.tryParse(streamUrl.trim())?.host.toLowerCase() ?? '';
     if (host.isNotEmpty) {
@@ -299,6 +309,9 @@ Map<String, String> mergePlaybackHeaders(
       });
     }
   }
+  merged.removeWhere(
+    (key, _) => _transportManagedHeaders.contains(key.toLowerCase()),
+  );
   return merged;
 }
 

@@ -25,6 +25,15 @@ object PlaybackHttpHeaders {
         "sec-ch-ua-mobile",
         "sec-ch-ua-platform",
     )
+    private val transportManagedHeaders = setOf(
+        "connection",
+        "keep-alive",
+        "proxy-connection",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    )
     private val gatewayPageHosts = listOf("mpilalivetv", "sokamax")
     private val ipv4Host = Regex("""^\d{1,3}(?:\.\d{1,3}){3}$""")
 
@@ -81,7 +90,6 @@ object PlaybackHttpHeaders {
                 "User-Agent" to USER_AGENT,
                 "Accept" to "*/*",
                 "Accept-Language" to "en-US,en;q=0.9,sw;q=0.8",
-                "Connection" to "keep-alive",
             )
             if (uri.scheme.equals("http", ignoreCase = true)) {
                 headers["X-Requested-With"] = APP_PACKAGE
@@ -102,7 +110,6 @@ object PlaybackHttpHeaders {
             "Referer" to referer,
             "Origin" to origin,
             "User-Agent" to USER_AGENT,
-            "Connection" to "keep-alive",
             "Accept-Language" to "en-US,en;q=0.9,sw;q=0.8",
             "Accept" to
                 "text/html,application/xhtml+xml,application/xml;q=0.9," +
@@ -155,7 +162,10 @@ object PlaybackHttpHeaders {
         }
         enforcedIdentityHeaders.forEach { name -> putHeader(name, APP_PACKAGE) }
         if (isDirectMediaUrl(streamUrl)) {
-            val drop = merged.keys.filter { it.lowercase() in browserOnlyHeaders }
+            val drop = merged.keys.filter {
+                it.lowercase() in browserOnlyHeaders ||
+                    it.lowercase() in transportManagedHeaders
+            }
             drop.forEach { merged.remove(it) }
             val host = runCatching { Uri.parse(streamUrl.trim()).host }.getOrNull()
                 ?.lowercase()
@@ -197,6 +207,8 @@ object PlaybackHttpHeaders {
                     .map { it.key }
                 gatewayHeaders.forEach(merged::remove)
             }
+            merged.keys.filter { it.lowercase() in transportManagedHeaders }
+                .forEach(merged::remove)
         }
         return merged
     }
