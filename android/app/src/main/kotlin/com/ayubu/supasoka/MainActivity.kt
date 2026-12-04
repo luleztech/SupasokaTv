@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.webkit.WebView
 import com.ayubu.supasoka.player.GatewayWebPlayerFactory
+import com.ayubu.supasoka.player.NativeStreamPlayer
 import com.ayubu.supasoka.player.PlaybackPreferences
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -19,7 +20,6 @@ class MainActivity : FlutterActivity() {
         System.setProperty("java.net.preferIPv6Addresses", "false")
         super.onCreate(savedInstanceState)
         enableScreenshotBlocking()
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         // Warm WebView engine so gateway pages start faster.
         Handler(Looper.getMainLooper()).post {
             try {
@@ -33,15 +33,19 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        // The player activity forces landscape. Snap home back to portrait
-        // as soon as it closes, even if the phone is still held sideways.
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    // Rotation is decided by Flutter (portrait at home, landscape in the player).
+    private var streamPlayer: NativeStreamPlayer? = null
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        streamPlayer?.detach()
+        streamPlayer = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        streamPlayer?.detach()
+        streamPlayer = NativeStreamPlayer(this, flutterEngine).also { it.attach() }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "com.ayubu.supasoka/security_guard",

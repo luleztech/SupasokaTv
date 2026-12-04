@@ -70,7 +70,7 @@ function mediaFromFields(
     clearKey,
     licenseUrl: drm === 'widevine' ? licenseUrl : '',
     licenseHeaders: {},
-    mediaHeaders: origin ? { 'User-Agent': 'ExoPlayer', Referer: origin } : { 'User-Agent': 'ExoPlayer' },
+    mediaHeaders: origin ? { 'User-Agent': BROWSER_UA, Referer: origin } : { 'User-Agent': BROWSER_UA },
     rewrite: 'none',
   };
 }
@@ -123,7 +123,7 @@ function playlistMedia(pageUrl: string): ResolvedMedia {
     clearKey: '',
     licenseUrl: '',
     licenseHeaders: {},
-    mediaHeaders: origin ? { 'User-Agent': 'ExoPlayer', Referer: origin } : { 'User-Agent': 'ExoPlayer' },
+    mediaHeaders: origin ? { 'User-Agent': BROWSER_UA, Referer: origin } : { 'User-Agent': BROWSER_UA },
     rewrite: 'm3u8',
   };
 }

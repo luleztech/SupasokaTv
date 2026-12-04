@@ -18,11 +18,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object EmbedApiPlaybackResolver {
     private const val TAG = "EmbedApiResolver"
-    private val PACKAGE_NAMES = listOf(
-        "com.ayubu.supasoka",
-        "com.washatv",
-        "com.nurhd.tv",
-    )
+    private val PACKAGE_NAMES = listOf(PlayerRuntimeConfig.APP_PACKAGE)
     private const val CACHE_TTL_MS = 60_000L
     private const val TIMEOUT_MS = 4_000
 

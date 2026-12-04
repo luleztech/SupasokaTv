@@ -18,8 +18,8 @@ object PlayerRuntimeConfig {
     var failoverToWebview: Boolean = true
 
     // Admin-managed gateway / embed policy (from /api/v2/config/bundle).
-    // Same authorized package marker Washa sends to embed hosts.
-    var appPackageHeader: String = "com.washatv"
+    // Keep requests pinned to this app's installed package id.
+    var appPackageHeader: String = APP_PACKAGE
     var pageUserAgent: String =
         "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
     var mediaUserAgent: String = "ExoPlayer"
@@ -55,19 +55,16 @@ object PlayerRuntimeConfig {
         if (gateway != null) applyGatewayPolicy(gateway)
     }
 
-    /** Package marker embed/gateway hosts recognise (never the real app id). */
-    const val PINNED_PACKAGE = "com.washatv"
+    const val APP_PACKAGE = "com.ayubu.supasoka"
+    const val PINNED_PACKAGE = APP_PACKAGE
 
     /**
-     * X-Requested-With value for embed/gateway hosts. Admin override is honoured, but an empty
-     * value or this app's own id (`com.ayubu.supasoka`) falls back to [PINNED_PACKAGE] — hosts reject it.
+     * X-Requested-With value for embed/gateway hosts. Ignore remote package overrides so
+     * playback requests always identify this installed app.
      */
-    fun packageMarker(): String = sanitizePackage(appPackageHeader)
+    fun packageMarker(): String = APP_PACKAGE
 
-    fun sanitizePackage(raw: String?): String {
-        val v = raw?.trim().orEmpty()
-        return if (v.isEmpty() || v.contains("supasoka", ignoreCase = true)) PINNED_PACKAGE else v
-    }
+    fun sanitizePackage(raw: String?): String = APP_PACKAGE
 
     fun applyGatewayPolicy(gateway: Map<String, Any?>) {
         gateway["appPackageHeader"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let {

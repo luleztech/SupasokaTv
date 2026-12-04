@@ -5,7 +5,7 @@ import 'package:ionicons/ionicons.dart';
 import 'package:provider/provider.dart';
 import 'package:supasoka/data/app_data.dart';
 import 'package:supasoka/screens/payment_screen.dart';
-import 'package:supasoka/player/channel_playback.dart';
+import 'package:supasoka/screens/player/player_screen.dart';
 import 'package:supasoka/services/content_store.dart';
 import 'package:supasoka/services/subscription_store.dart';
 import 'package:supasoka/theme/app_theme.dart';
@@ -80,7 +80,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _restartCarouselAutoPlay() {
     _carouselTimer?.cancel();
-    _carouselTimer = Timer.periodic(_carouselAutoInterval, (_) => _advanceCarousel());
+    _carouselTimer = Timer.periodic(
+      _carouselAutoInterval,
+      (_) => _advanceCarousel(),
+    );
   }
 
   void _advanceCarousel() {
@@ -123,9 +126,13 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _openChannel(BuildContext context, int channelId) {
     final ch = context.read<ContentStore>().channelById(channelId);
-    final isPremium = SubscriptionStore.premiumUntilNotifier.value?.isAfter(DateTime.now()) ?? false;
+    final isPremium =
+        SubscriptionStore.premiumUntilNotifier.value?.isAfter(DateTime.now()) ??
+        false;
     if (ch != null && !ch.free && !isPremium) {
-      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const PaymentScreen()));
+      Navigator.of(
+        context,
+      ).push(MaterialPageRoute<void>(builder: (_) => const PaymentScreen()));
     } else {
       openChannelPlayback(context, channelId);
     }
@@ -141,15 +148,17 @@ class _HomeScreenState extends State<HomeScreen> {
     return ValueListenableBuilder<DateTime?>(
       valueListenable: SubscriptionStore.premiumUntilNotifier,
       builder: (context, value, child) {
-        final isPremium = SubscriptionStore.premiumUntilNotifier.value?.isAfter(DateTime.now()) ?? false;
+        final isPremium =
+            SubscriptionStore.premiumUntilNotifier.value?.isAfter(
+              DateTime.now(),
+            ) ??
+            false;
 
         final browseSlivers = <Widget>[];
 
         if ((!store.ready || store.refreshing) && channels.isEmpty) {
           browseSlivers.add(
-            const SliverToBoxAdapter(
-              child: _HomeLoadingSection(),
-            ),
+            const SliverToBoxAdapter(child: _HomeLoadingSection()),
           );
         } else if (filtered.isEmpty) {
           browseSlivers.add(
@@ -158,10 +167,16 @@ class _HomeScreenState extends State<HomeScreen> {
                 padding: const EdgeInsets.fromLTRB(16, 48, 16, 32),
                 child: Column(
                   children: [
-                    Icon(Ionicons.tv_outline, size: 44, color: BrandPalette.white.withValues(alpha: 0.25)),
+                    Icon(
+                      Ionicons.tv_outline,
+                      size: 44,
+                      color: BrandPalette.white.withValues(alpha: 0.25),
+                    ),
                     const SizedBox(height: 14),
                     Text(
-                      channels.isEmpty ? 'Hakuna channel bado' : 'Hakuna channel',
+                      channels.isEmpty
+                          ? 'Hakuna channel bado'
+                          : 'Hakuna channel',
                       textAlign: TextAlign.center,
                       style: rajdhani(15, weight: FontWeight.w700).copyWith(
                         color: BrandPalette.white.withValues(alpha: 0.65),
@@ -203,7 +218,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                   child: UnlockAllPromoCard(
-                    onPressed: () => context.read<AppNav>().setTab(AppTab.unlock),
+                    onPressed: () =>
+                        context.read<AppNav>().setTab(AppTab.unlock),
                   ),
                 ),
               ),
@@ -226,7 +242,9 @@ class _HomeScreenState extends State<HomeScreen> {
           final renderedKeys = <String>{};
           for (final section in _kHomeCategorySections) {
             final keySet = section.keys.toSet();
-            final list = channels.where((ch) => keySet.contains(ch.cat)).toList();
+            final list = channels
+                .where((ch) => keySet.contains(ch.cat))
+                .toList();
             if (list.isEmpty) continue;
             renderedKeys.addAll(section.keys);
             browseSlivers.add(
@@ -241,16 +259,19 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             );
           }
-          final remainingKeys = channels
-              .map((ch) => ch.cat)
-              .toSet()
-              .where((key) => !renderedKeys.contains(key))
-              .toList()
-            ..sort((a, b) {
-              final byRank = _homeCategoryRankKey(a).compareTo(_homeCategoryRankKey(b));
-              if (byRank != 0) return byRank;
-              return categoryPillLabel(a).compareTo(categoryPillLabel(b));
-            });
+          final remainingKeys =
+              channels
+                  .map((ch) => ch.cat)
+                  .toSet()
+                  .where((key) => !renderedKeys.contains(key))
+                  .toList()
+                ..sort((a, b) {
+                  final byRank = _homeCategoryRankKey(
+                    a,
+                  ).compareTo(_homeCategoryRankKey(b));
+                  if (byRank != 0) return byRank;
+                  return categoryPillLabel(a).compareTo(categoryPillLabel(b));
+                });
           for (final key in remainingKeys) {
             final list = channels.where((ch) => ch.cat == key).toList();
             if (list.isEmpty) continue;
@@ -269,60 +290,64 @@ class _HomeScreenState extends State<HomeScreen> {
         }
 
         return ColoredBox(
-      color: BrandPalette.bgDeep,
-      child: Stack(
-      fit: StackFit.expand,
-      children: [
-        const _HomeAmbientBackground(),
-        // Pull-to-refresh reloads with the splash loader (no default spinner).
-        RefreshIndicator.noSpinner(
-          onRefresh: () => AppLoader.run(context.read<ContentStore>().refresh),
-          child: CustomScrollView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            slivers: [
-              if (store.loadError != null && !store.connectionBlocked)
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-                    child: _HomeErrorBanner(
-                      message: store.loadError!,
-                      onRetry: () => unawaited(AppLoader.run(store.refresh)),
-                    ),
-                  ),
+          color: BrandPalette.bgDeep,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              const _HomeAmbientBackground(),
+              // Pull-to-refresh reloads with the splash loader (no default spinner).
+              RefreshIndicator.noSpinner(
+                onRefresh: () =>
+                    AppLoader.run(context.read<ContentStore>().refresh),
+                child: CustomScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  slivers: [
+                    if (store.loadError != null && !store.connectionBlocked)
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                          child: _HomeErrorBanner(
+                            message: store.loadError!,
+                            onRetry: () =>
+                                unawaited(AppLoader.run(store.refresh)),
+                          ),
+                        ),
+                      ),
+                    if (carouselSlides.isNotEmpty)
+                      // Edge to edge, starting at the very top of the screen. The status bar
+                      // stays visible on top of the image.
+                      SliverToBoxAdapter(
+                        child: _HomeHeroCarousel(
+                          controller: _carousel,
+                          slides: carouselSlides,
+                          activeIndex: _carouselIndex,
+                          onPageChanged: _onCarouselPageChanged,
+                          onDotTap: (i) {
+                            _onCarouselPageChanged(i);
+                            _carousel.animateToPage(
+                              i,
+                              duration: const Duration(milliseconds: 320),
+                              curve: Curves.easeOutCubic,
+                            );
+                          },
+                        ),
+                      )
+                    else
+                      // No banner: keep content clear of the status bar.
+                      SliverToBoxAdapter(
+                        child: SizedBox(
+                          height: MediaQuery.paddingOf(context).top + 8,
+                        ),
+                      ),
+                    ...browseSlivers,
+                    const SliverToBoxAdapter(child: SizedBox(height: 108)),
+                  ],
                 ),
-              if (carouselSlides.isNotEmpty)
-                // Edge to edge, starting at the very top of the screen. The status bar
-                // stays visible on top of the image.
-                SliverToBoxAdapter(
-                  child: _HomeHeroCarousel(
-                    controller: _carousel,
-                    slides: carouselSlides,
-                    activeIndex: _carouselIndex,
-                    onPageChanged: _onCarouselPageChanged,
-                    onDotTap: (i) {
-                      _onCarouselPageChanged(i);
-                      _carousel.animateToPage(
-                        i,
-                        duration: const Duration(milliseconds: 320),
-                        curve: Curves.easeOutCubic,
-                      );
-                    },
-                  ),
-                )
-              else
-                // No banner: keep content clear of the status bar.
-                SliverToBoxAdapter(
-                  child: SizedBox(height: MediaQuery.paddingOf(context).top + 8),
-                ),
-              ...browseSlivers,
-              const SliverToBoxAdapter(child: SizedBox(height: 108)),
+              ),
+              const WhatsAppFab(),
             ],
           ),
-        ),
-        const WhatsAppFab(),
-      ],
-    ),
-    );
+        );
       },
     );
   }
@@ -340,28 +365,41 @@ class _HomeAmbientBackground extends StatelessWidget {
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [BrandPalette.bgDeep, BrandPalette.bgMid, BrandPalette.bgDeep],
+          colors: [
+            BrandPalette.bgDeep,
+            BrandPalette.bgMid,
+            BrandPalette.bgDeep,
+          ],
           stops: [0.0, 0.45, 1.0],
         ),
       ),
       child: Stack(
         fit: StackFit.expand,
         children: [
-            Positioned(
-              top: -60,
-              right: -40,
-              child: _GlowOrb(size: 220, color: BrandPalette.accent.withValues(alpha: 0.14)),
+          Positioned(
+            top: -60,
+            right: -40,
+            child: _GlowOrb(
+              size: 220,
+              color: BrandPalette.accent.withValues(alpha: 0.14),
             ),
-            Positioned(
-              top: 180,
-              left: -80,
-              child: _GlowOrb(size: 180, color: BrandPalette.accentWarm.withValues(alpha: 0.1)),
+          ),
+          Positioned(
+            top: 180,
+            left: -80,
+            child: _GlowOrb(
+              size: 180,
+              color: BrandPalette.accentWarm.withValues(alpha: 0.1),
             ),
-            Positioned(
-              bottom: 120,
-              right: -30,
-              child: _GlowOrb(size: 160, color: BrandPalette.accent.withValues(alpha: 0.08)),
+          ),
+          Positioned(
+            bottom: 120,
+            right: -30,
+            child: _GlowOrb(
+              size: 160,
+              color: BrandPalette.accent.withValues(alpha: 0.08),
             ),
+          ),
         ],
       ),
     );
@@ -414,9 +452,10 @@ class _HomeLoadingSection extends StatelessWidget {
         Center(
           child: Text(
             'Inapakia channeli…',
-            style: rajdhani(13, weight: FontWeight.w700).copyWith(
-              color: BrandPalette.white.withValues(alpha: 0.65),
-            ),
+            style: rajdhani(
+              13,
+              weight: FontWeight.w700,
+            ).copyWith(color: BrandPalette.white.withValues(alpha: 0.65)),
           ),
         ),
         const SizedBox(height: 28),
@@ -524,7 +563,9 @@ class _HomeHeroCarousel extends StatelessWidget {
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(99),
                   gradient: active ? BrandPalette.activeGradient : null,
-                  color: active ? null : BrandPalette.white.withValues(alpha: 0.2),
+                  color: active
+                      ? null
+                      : BrandPalette.white.withValues(alpha: 0.2),
                 ),
               ),
             );
@@ -553,19 +594,27 @@ class _HomeErrorBanner extends StatelessWidget {
       ),
       child: Row(
         children: [
-          const Icon(Icons.wifi_tethering_error_rounded, color: BrandPalette.accent, size: 22),
+          const Icon(
+            Icons.wifi_tethering_error_rounded,
+            color: BrandPalette.accent,
+            size: 22,
+          ),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
               message,
-              style: rajdhani(12, weight: FontWeight.w600).copyWith(
-                color: BrandPalette.white.withValues(alpha: 0.75),
-              ),
+              style: rajdhani(
+                12,
+                weight: FontWeight.w600,
+              ).copyWith(color: BrandPalette.white.withValues(alpha: 0.75)),
             ),
           ),
           TextButton(
             onPressed: onRetry,
-            child: const Text('Jaribu', style: TextStyle(color: BrandPalette.accent)),
+            child: const Text(
+              'Jaribu',
+              style: TextStyle(color: BrandPalette.accent),
+            ),
           ),
         ],
       ),
@@ -634,17 +683,18 @@ class _CarouselSlide extends StatelessWidget {
                 item.title,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: inter(20, weight: FontWeight.w800).copyWith(
-                  color: BrandPalette.white,
-                  height: 1.1,
-                ),
+                style: inter(
+                  20,
+                  weight: FontWeight.w800,
+                ).copyWith(color: BrandPalette.white, height: 1.1),
               ),
               const SizedBox(height: 6),
               Text(
                 'LIVE • Supasoka',
-                style: rajdhani(11, weight: FontWeight.w600).copyWith(
-                  color: BrandPalette.white.withValues(alpha: 0.65),
-                ),
+                style: rajdhani(
+                  11,
+                  weight: FontWeight.w600,
+                ).copyWith(color: BrandPalette.white.withValues(alpha: 0.65)),
               ),
             ],
           ),
@@ -666,7 +716,9 @@ class _BrandLiveBadge extends StatelessWidget {
       decoration: BoxDecoration(
         color: BrandPalette.bgDeep.withValues(alpha: 0.75),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: BrandPalette.accentWarm.withValues(alpha: 0.6)),
+        border: Border.all(
+          color: BrandPalette.accentWarm.withValues(alpha: 0.6),
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -682,9 +734,10 @@ class _BrandLiveBadge extends StatelessWidget {
           const SizedBox(width: 5),
           Text(
             label,
-            style: rajdhani(10, weight: FontWeight.w700).copyWith(
-              color: BrandPalette.white.withValues(alpha: 0.9),
-            ),
+            style: rajdhani(
+              10,
+              weight: FontWeight.w700,
+            ).copyWith(color: BrandPalette.white.withValues(alpha: 0.9)),
           ),
         ],
       ),
@@ -704,7 +757,10 @@ class _HomeSectionHeader extends StatelessWidget {
       children: [
         Text(
           title,
-          style: inter(17, weight: FontWeight.w800).copyWith(color: BrandPalette.white),
+          style: inter(
+            17,
+            weight: FontWeight.w800,
+          ).copyWith(color: BrandPalette.white),
         ),
         const Spacer(),
         // "Zote" -> Tafuta tab with every channel listed.
@@ -718,10 +774,17 @@ class _HomeSectionHeader extends StatelessWidget {
               children: [
                 Text(
                   'Zote',
-                  style: rajdhani(12, weight: FontWeight.w700).copyWith(color: BrandPalette.accent),
+                  style: rajdhani(
+                    12,
+                    weight: FontWeight.w700,
+                  ).copyWith(color: BrandPalette.accent),
                 ),
                 const SizedBox(width: 2),
-                const Icon(Ionicons.chevron_forward, size: 13, color: BrandPalette.accent),
+                const Icon(
+                  Ionicons.chevron_forward,
+                  size: 13,
+                  color: BrandPalette.accent,
+                ),
               ],
             ),
           ),
@@ -738,9 +801,7 @@ class _ChannelRailSection extends StatelessWidget {
     required this.channels,
     required this.lockedFor,
     required this.onChannel,
-    this.tileWidth = _kHomeRailTileWidth,
-    this.posterHeight = _kHomeRailPosterHeight,
-  });
+  }) : tileWidth = _kHomeRailTileWidth, posterHeight = _kHomeRailPosterHeight;
 
   final String title;
   final HomeSectionStyle sectionStyle;
@@ -762,7 +823,12 @@ class _ChannelRailSection extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, _kHomeSectionHeaderGap),
+            padding: const EdgeInsets.fromLTRB(
+              16,
+              0,
+              16,
+              _kHomeSectionHeaderGap,
+            ),
             child: _HomeSectionHeader(title: title, style: sectionStyle),
           ),
           SizedBox(

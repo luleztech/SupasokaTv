@@ -11,8 +11,8 @@ import {
  * Resolves embed.php?app=<n>&key=<k> players (e.g. sokamax.live) via
  * player.php?app=&key=&api=1 → { mpdPath, licenseUrl, authXmlToken, clear_key }.
  *
- * The gateway is warmed with X-Requested-With set to a known player package
- * (com.washatv first). That header is never forwarded to the phone.
+ * The gateway is warmed with X-Requested-With set to the Supasoka package id.
+ * That header is never forwarded to the phone.
  * authXmlToken is kept for the Widevine license relay only.
  */
 
@@ -77,7 +77,7 @@ function fromPlayerJson(
   const authXmlToken = String(data.authXmlToken ?? '').trim();
   const clearKey = clearKeyFromRecord(data);
   const headers: Record<string, string> = {
-    'User-Agent': 'ExoPlayer',
+    'User-Agent': BROWSER_UA,
     Referer: `${origin}/`,
   };
   if (!clearKey && authXmlToken) headers['nv-authorizations'] = authXmlToken;

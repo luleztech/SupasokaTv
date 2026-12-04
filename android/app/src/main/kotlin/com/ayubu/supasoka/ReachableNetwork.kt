@@ -81,9 +81,90 @@ object ReachableNetwork {
             if (literal != null) return listOf(literal)
 
             val network = chosen
-            val v4 = queryA(network, hostname)
+            val v4 = usable(queryA(network, hostname))
             if (v4.isNotEmpty()) return v4
-            return lookupFallback(network, hostname)
+            // Carrier DNS (Vodacom, Halotel, Yas ...) sometimes times out, answers
+            // NXDOMAIN, or hands back a block-page address. Ask a public resolver
+            // over HTTPS instead of failing the channel.
+            val system = try {
+                usable(lookupFallback(network, hostname))
+            } catch (e: UnknownHostException) {
+                val viaDoh = DohFallback.lookup(hostname)
+                if (viaDoh.isNotEmpty()) return viaDoh
+                throw e
+            }
+            if (system.isNotEmpty()) return system
+            val viaDoh = DohFallback.lookup(hostname)
+            if (viaDoh.isNotEmpty()) return viaDoh
+            throw UnknownHostException(hostname)
+        }
+    }
+
+    /** Drops addresses no real stream host uses (loopback, private, any-local). */
+    private fun usable(list: List<InetAddress>): List<InetAddress> =
+        list.filterNot {
+            it.isAnyLocalAddress || it.isLoopbackAddress || it.isSiteLocalAddress || it.isLinkLocalAddress
+        }
+
+    /**
+     * DNS over HTTPS to well-known resolver IPs (so no DNS is needed to reach them).
+     * Used only when the network's own DNS failed.
+     */
+    private object DohFallback {
+        private class Entry(val expiresAt: Long, val addresses: List<InetAddress>)
+
+        private val cache = java.util.concurrent.ConcurrentHashMap<String, Entry>()
+        private val endpoints = listOf(
+            "https://1.1.1.1/dns-query?type=A&name=",
+            "https://8.8.8.8/resolve?type=A&name=",
+        )
+
+        private val client: okhttp3.OkHttpClient by lazy {
+            okhttp3.OkHttpClient.Builder()
+                .socketFactory(socketFactory)
+                .connectTimeout(4, TimeUnit.SECONDS)
+                .readTimeout(4, TimeUnit.SECONDS)
+                .callTimeout(6, TimeUnit.SECONDS)
+                .build()
+        }
+
+        fun lookup(hostname: String): List<InetAddress> {
+            val now = System.currentTimeMillis()
+            cache[hostname]?.let { if (it.expiresAt > now) return it.addresses }
+            for (endpoint in endpoints) {
+                val found = try {
+                    query(endpoint, hostname)
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                val clean = usable(found)
+                if (clean.isNotEmpty()) {
+                    cache[hostname] = Entry(now + 60_000L, clean)
+                    Log.i(TAG, "doh resolved $hostname -> ${clean.size} address(es)")
+                    return clean
+                }
+            }
+            return emptyList()
+        }
+
+        private fun query(endpoint: String, hostname: String): List<InetAddress> {
+            val request = okhttp3.Request.Builder()
+                .url(endpoint + java.net.URLEncoder.encode(hostname, "UTF-8"))
+                .header("Accept", "application/dns-json")
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return emptyList()
+                val answers = org.json.JSONObject(response.body?.string().orEmpty())
+                    .optJSONArray("Answer") ?: return emptyList()
+                val out = ArrayList<InetAddress>()
+                for (i in 0 until answers.length()) {
+                    val item = answers.optJSONObject(i) ?: continue
+                    if (item.optInt("type") != 1) continue
+                    val data = item.optString("data")
+                    if (data.isNotEmpty()) parseLiteral(data)?.let { out.add(it) }
+                }
+                return out
+            }
         }
     }
 

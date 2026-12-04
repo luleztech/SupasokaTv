@@ -4,8 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:ionicons/ionicons.dart';
 import 'package:provider/provider.dart';
 import 'package:supasoka/data/app_data.dart';
-import 'package:supasoka/player/channel_playback.dart';
 import 'package:supasoka/screens/payment_screen.dart';
+import 'package:supasoka/screens/player/player_screen.dart';
 import 'package:supasoka/services/content_store.dart';
 import 'package:supasoka/services/subscription_store.dart';
 import 'package:supasoka/theme/app_theme.dart';
@@ -64,8 +64,11 @@ class _SearchScreenState extends State<SearchScreen> {
   void _setQuery(String v) => setState(() => _query = v);
 
   List<String> _filterKeys(List<Channel> channels) {
-    final cats = channels.map((c) => c.cat).where((c) => c.isNotEmpty).toSet().toList()
-      ..sort((a, b) => categoryPillLabel(a).compareTo(categoryPillLabel(b)));
+    final cats =
+        channels.map((c) => c.cat).where((c) => c.isNotEmpty).toSet().toList()
+          ..sort(
+            (a, b) => categoryPillLabel(a).compareTo(categoryPillLabel(b)),
+          );
     return [_kAll, _kFree, _kPremium, ...cats];
   }
 
@@ -109,7 +112,9 @@ class _SearchScreenState extends State<SearchScreen> {
   void _openChannel(Channel ch, bool isPremium) {
     _focus.unfocus();
     if (!ch.free && !isPremium) {
-      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const PaymentScreen()));
+      Navigator.of(
+        context,
+      ).push(MaterialPageRoute<void>(builder: (_) => const PaymentScreen()));
     } else {
       unawaited(openChannelPlayback(context, ch.id));
     }
@@ -151,12 +156,17 @@ class _SearchScreenState extends State<SearchScreen> {
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
-              colors: [BrandPalette.bgDeep, BrandPalette.bgMid, BrandPalette.bgDeep],
+              colors: [
+                BrandPalette.bgDeep,
+                BrandPalette.bgMid,
+                BrandPalette.bgDeep,
+              ],
               stops: [0.0, 0.45, 1.0],
             ),
           ),
           child: RefreshIndicator.noSpinner(
-            onRefresh: () => AppLoader.run(context.read<ContentStore>().refresh),
+            onRefresh: () =>
+                AppLoader.run(context.read<ContentStore>().refresh),
             child: CustomScrollView(
               controller: _scroll,
               keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -170,13 +180,17 @@ class _SearchScreenState extends State<SearchScreen> {
                         Container(
                           width: 3,
                           height: 24,
-                          decoration: const BoxDecoration(gradient: BrandPalette.activeGradient),
+                          decoration: const BoxDecoration(
+                            gradient: BrandPalette.activeGradient,
+                          ),
                         ),
                         const SizedBox(width: 10),
                         Text(
                           'Tafuta channel',
-                          style: rajdhani(18, weight: FontWeight.w800)
-                              .copyWith(color: BrandPalette.white),
+                          style: rajdhani(
+                            18,
+                            weight: FontWeight.w800,
+                          ).copyWith(color: BrandPalette.white),
                         ),
                       ],
                     ),
@@ -233,7 +247,9 @@ class _SearchScreenState extends State<SearchScreen> {
                           if (searching)
                             TextSpan(
                               text: '"${_query.trim()}"',
-                              style: const TextStyle(color: BrandPalette.accent),
+                              style: const TextStyle(
+                                color: BrandPalette.accent,
+                              ),
                             ),
                         ],
                       ),
@@ -275,9 +291,15 @@ class _SearchScreenState extends State<SearchScreen> {
                             ),
                             const SizedBox(height: 12),
                             Text(
-                              channels.isEmpty ? 'Hakuna channel bado' : 'Hakuna channel iliyopatikana',
+                              channels.isEmpty
+                                  ? 'Hakuna channel bado'
+                                  : 'Hakuna channel iliyopatikana',
                               style: rajdhani(15, weight: FontWeight.w700)
-                                  .copyWith(color: BrandPalette.white.withValues(alpha: 0.65)),
+                                  .copyWith(
+                                    color: BrandPalette.white.withValues(
+                                      alpha: 0.65,
+                                    ),
+                                  ),
                             ),
                             const SizedBox(height: 6),
                             Text(
@@ -285,7 +307,11 @@ class _SearchScreenState extends State<SearchScreen> {
                                   ? 'Vuta chini ili kupakia tena'
                                   : 'Jaribu jina lingine au chagua "Zote"',
                               style: rajdhani(12, weight: FontWeight.w500)
-                                  .copyWith(color: BrandPalette.white.withValues(alpha: 0.4)),
+                                  .copyWith(
+                                    color: BrandPalette.white.withValues(
+                                      alpha: 0.4,
+                                    ),
+                                  ),
                             ),
                           ],
                         ),
@@ -302,19 +328,16 @@ class _SearchScreenState extends State<SearchScreen> {
                         crossAxisSpacing: gap,
                         childAspectRatio: cellW / tileH,
                       ),
-                      delegate: SliverChildBuilderDelegate(
-                        (context, i) {
-                          final ch = list[i];
-                          return ChannelCard(
-                            key: ValueKey('search_ch_${ch.id}'),
-                            channel: ch,
-                            locked: !ch.free && !isPremium,
-                            compactGrid: true,
-                            onPress: () => _openChannel(ch, isPremium),
-                          );
-                        },
-                        childCount: list.length,
-                      ),
+                      delegate: SliverChildBuilderDelegate((context, i) {
+                        final ch = list[i];
+                        return ChannelCard(
+                          key: ValueKey('search_ch_${ch.id}'),
+                          channel: ch,
+                          locked: !ch.free && !isPremium,
+                          compactGrid: true,
+                          onPress: () => _openChannel(ch, isPremium),
+                        );
+                      }, childCount: list.length),
                     ),
                   ),
               ],
@@ -353,7 +376,11 @@ class _SearchField extends StatelessWidget {
       ),
       child: Row(
         children: [
-          const Icon(Ionicons.search_outline, size: 18, color: BrandPalette.accent),
+          const Icon(
+            Ionicons.search_outline,
+            size: 18,
+            color: BrandPalette.accent,
+          ),
           const SizedBox(width: 10),
           Expanded(
             child: TextField(
@@ -363,15 +390,19 @@ class _SearchField extends StatelessWidget {
               textInputAction: TextInputAction.search,
               onSubmitted: (_) => focusNode.unfocus(),
               spellCheckConfiguration: const SpellCheckConfiguration.disabled(),
-              style: rajdhani(15, weight: FontWeight.w600).copyWith(color: BrandPalette.white),
+              style: rajdhani(
+                15,
+                weight: FontWeight.w600,
+              ).copyWith(color: BrandPalette.white),
               cursorColor: BrandPalette.accent,
               decoration: InputDecoration(
                 isDense: true,
                 border: InputBorder.none,
                 hintText: 'Tafuta channel…',
-                hintStyle: rajdhani(15, weight: FontWeight.w500).copyWith(
-                  color: BrandPalette.white.withValues(alpha: 0.35),
-                ),
+                hintStyle: rajdhani(
+                  15,
+                  weight: FontWeight.w500,
+                ).copyWith(color: BrandPalette.white.withValues(alpha: 0.35)),
               ),
             ),
           ),
@@ -395,7 +426,11 @@ class _SearchField extends StatelessWidget {
 }
 
 class _FilterPill extends StatelessWidget {
-  const _FilterPill({required this.label, required this.active, required this.onTap});
+  const _FilterPill({
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
 
   final String label;
   final bool active;
@@ -423,7 +458,9 @@ class _FilterPill extends StatelessWidget {
         child: Text(
           label,
           style: rajdhani(13, weight: FontWeight.w700).copyWith(
-            color: active ? Colors.black : BrandPalette.white.withValues(alpha: 0.75),
+            color: active
+                ? Colors.black
+                : BrandPalette.white.withValues(alpha: 0.75),
           ),
         ),
       ),

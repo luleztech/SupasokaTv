@@ -1,7 +1,18 @@
 import 'package:supasoka/player/cdn_token_headers.dart';
 
-const _chromeMobileUa =
-    'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
+const playbackChromeUserAgent =
+    'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.6723.107 Mobile Safari/537.36';
+
+/// Stream/embed gateways authorize via `X-Requested-With`.
+/// Android application id used by playback gateways to identify this app.
+const playbackAppPackageMarker = 'com.ayubu.supasoka';
+
+const _appIdentityHeaderNames = [
+  'X-Requested-With',
+  'x-package-id',
+  'x-app-package',
+  'X-Package-Name',
+];
 
 const _browserOnlyHeaders = {
   'sec-fetch-dest',
@@ -49,9 +60,25 @@ bool isDirectMediaUrl(String rawUrl) {
     return true;
   }
   if (_isLikelyIptvLiveUrl(u)) return true;
-  // Extension-less HTTP (Xtream / raw TS). HTTPS pages still use browser headers.
   if (uri.scheme == 'http' && !_isDocumentPath(path)) return true;
   return false;
+}
+
+/// HTML / PHP / embed pages stay in the WebView. Everything else is a stream.
+bool isGatewayPlaybackUrl(String rawUrl) {
+  final u = rawUrl.trim();
+  if (u.isEmpty) return false;
+  if (CdnTokenHeaders.isTokenizedCdnUrl(u) || isDirectMediaUrl(u)) return false;
+  final lower = u.toLowerCase();
+  if (lower.contains('.php') ||
+      lower.contains('.html') ||
+      lower.contains('.htm') ||
+      lower.contains('/embed/') ||
+      lower.contains('/player/')) {
+    return true;
+  }
+  final uri = Uri.tryParse(u);
+  return uri != null && uri.scheme == 'https';
 }
 
 bool _isDocumentPath(String path) {
@@ -71,9 +98,8 @@ bool _isLikelyIptvLiveUrl(String url) {
 }
 
 /// CDNs / `.php` gateways often reject players without browser-like headers.
-/// Tokenized Azam/Nagra URLs (`tok_<jwt>`) require Referer/Origin from the JWT `url` field.
-/// Direct media (HTTP and HTTPS `.m3u8` / `.mpd` / files, and plain HTTP streams)
-/// uses player headers only.
+/// Tokenized Azam/Nagra URLs (`tok_<jwt>`) require Referer/Origin from the JWT.
+/// Direct media uses player headers only — no page Origin/Referer.
 Map<String, String> playbackHttpHeaders(String rawUrl) {
   final u = rawUrl.trim();
   if (u.isEmpty) return const {};
@@ -88,15 +114,13 @@ Map<String, String> playbackHttpHeaders(String rawUrl) {
 
   if (isDirectMediaUrl(u)) {
     final headers = <String, String>{
-      'User-Agent': _chromeMobileUa,
+      'User-Agent': playbackChromeUserAgent,
       'Accept': '*/*',
       'Accept-Language': 'en-US,en;q=0.9,sw;q=0.8',
       'Connection': 'keep-alive',
     };
-    // Plain HTTP bridges (beIN-style) reject the playlist unless the request
-    // names this app. Same-host Referer/Origin stay off; those still 403.
     if (parsed.scheme == 'http') {
-      headers['X-Requested-With'] = 'com.ayubu.supasoka';
+      headers['X-Requested-With'] = playbackAppPackageMarker;
     }
     return headers;
   }
@@ -109,7 +133,7 @@ Map<String, String> playbackHttpHeaders(String rawUrl) {
   final headers = <String, String>{
     'Referer': referer,
     'Origin': origin,
-    'User-Agent': _chromeMobileUa,
+    'User-Agent': playbackChromeUserAgent,
     'Connection': 'keep-alive',
     'Accept-Language': 'en-US,en;q=0.9,sw;q=0.8',
     'Accept':
@@ -120,13 +144,25 @@ Map<String, String> playbackHttpHeaders(String rawUrl) {
     'Sec-Fetch-User': '?1',
     'Upgrade-Insecure-Requests': '1',
   };
-  if (u.toLowerCase().contains('.php')) {
-    headers['X-Requested-With'] = 'com.ayubu.supasoka';
+  // Embed/gateway hosts expect the installed app's package marker.
+  final lower = u.toLowerCase();
+  if (lower.contains('.php') ||
+      lower.contains('.html') ||
+      lower.contains('.htm') ||
+      lower.contains('/embed/') ||
+      lower.contains('/gateway/') ||
+      lower.contains('/player/') ||
+      lower.contains('/play/')) {
+    headers['X-Requested-With'] = playbackAppPackageMarker;
+    headers['x-package-id'] = playbackAppPackageMarker;
+    headers['x-app-package'] = playbackAppPackageMarker;
+    headers['X-Package-Name'] = playbackAppPackageMarker;
   }
   return headers;
 }
 
-/// Merges API-provided headers over URL-derived defaults (playback API wins).
+/// Merges admin/API headers over URL-derived defaults. Explicit values win,
+/// except a direct-media URL never keeps an Origin/Referer of its own host.
 Map<String, String> mergePlaybackHeaders(
   String streamUrl, [
   Map<String, dynamic>? fromApi,
@@ -146,20 +182,85 @@ Map<String, String> mergePlaybackHeaders(
       putHeader(key.toString(), value?.toString() ?? '');
     });
   }
+  // Never let a wrong package marker through — gateways only accept Washa's.
+  final lowerUrl = streamUrl.toLowerCase();
+  final requiresAppMarker =
+      lowerUrl.contains('.php') ||
+      lowerUrl.contains('.html') ||
+      lowerUrl.contains('.htm') ||
+      lowerUrl.contains('/embed/') ||
+      lowerUrl.contains('/gateway/') ||
+      lowerUrl.contains('/player/') ||
+      lowerUrl.contains('/play/');
+  final httpMediaRequiresAppMarker =
+      isDirectMediaUrl(streamUrl) &&
+      Uri.tryParse(streamUrl.trim())?.scheme.toLowerCase() == 'http';
+  final providedIdentityHeaders =
+      fromApi?.keys
+          .where(
+            (key) => _appIdentityHeaderNames.any(
+              (name) => key.toLowerCase() == name.toLowerCase(),
+            ),
+          )
+          .toList() ??
+      const <String>[];
+  final enforcedIdentityHeaders = requiresAppMarker
+      ? _appIdentityHeaderNames
+      : httpMediaRequiresAppMarker
+      ? [...providedIdentityHeaders, 'X-Requested-With']
+      : providedIdentityHeaders;
+  if (enforcedIdentityHeaders.isNotEmpty) {
+    for (final name in enforcedIdentityHeaders) {
+      putHeader(name, playbackAppPackageMarker);
+    }
+  }
   if (isDirectMediaUrl(streamUrl)) {
-    merged.removeWhere((key, _) => _browserOnlyHeaders.contains(key.toLowerCase()));
+    merged.removeWhere(
+      (key, _) => _browserOnlyHeaders.contains(key.toLowerCase()),
+    );
     final host = Uri.tryParse(streamUrl.trim())?.host.toLowerCase() ?? '';
     if (host.isNotEmpty) {
       final origin = _headerIgnoreCase(merged, 'origin');
       final referer = _headerIgnoreCase(merged, 'referer');
-      if (origin != null && origin.toLowerCase().contains(host)) {
+      // Only remove if NOT explicitly passed via fromApi
+      final hasExplicitOrigin =
+          fromApi != null &&
+          fromApi.keys.any((k) => k.toLowerCase() == 'origin');
+      final hasExplicitReferer =
+          fromApi != null &&
+          fromApi.keys.any((k) => k.toLowerCase() == 'referer');
+      if (!hasExplicitOrigin &&
+          origin != null &&
+          origin.toLowerCase().contains(host)) {
         merged.removeWhere((key, _) => key.toLowerCase() == 'origin');
       }
-      if (referer != null && referer.toLowerCase().contains(host)) {
+      if (!hasExplicitReferer &&
+          referer != null &&
+          referer.toLowerCase().contains(host)) {
         merged.removeWhere((key, _) => key.toLowerCase() == 'referer');
       }
     }
     merged['Accept'] = '*/*';
+  }
+  // Re-apply any explicit fromApi headers to guarantee they are never stripped
+  if (fromApi != null) {
+    fromApi.forEach((key, value) {
+      if (requiresAppMarker &&
+          _appIdentityHeaderNames.any(
+            (name) => key.toLowerCase() == name.toLowerCase(),
+          )) {
+        return;
+      }
+      if (enforcedIdentityHeaders.any(
+        (name) => key.toLowerCase() == name.toLowerCase(),
+      )) {
+        return;
+      }
+      putHeader(key.toString(), value?.toString() ?? '');
+    });
+  }
+  for (final name in enforcedIdentityHeaders) {
+    putHeader(name, playbackAppPackageMarker);
   }
   return merged;
 }
@@ -185,6 +286,8 @@ String _canonicalHeaderName(String name) {
       return 'Accept-Language';
     case 'authorization':
       return 'Authorization';
+    case 'nv-authorizations':
+      return 'nv-authorizations';
     case 'content-type':
       return 'Content-Type';
     case 'connection':
@@ -194,4 +297,36 @@ String _canonicalHeaderName(String name) {
     default:
       return name;
   }
+}
+
+class ParsedStreamUrl {
+  final String url;
+  final Map<String, String> inlineHeaders;
+  const ParsedStreamUrl(this.url, this.inlineHeaders);
+}
+
+ParsedStreamUrl parseInlineHeaders(String rawUrl) {
+  final trimmed = rawUrl.trim();
+  if (!trimmed.contains('|')) {
+    return ParsedStreamUrl(trimmed, const {});
+  }
+  final parts = trimmed.split('|');
+  final mainUrl = parts[0].trim();
+  final headers = <String, String>{};
+  for (int i = 1; i < parts.length; i++) {
+    final segment = parts[i].trim();
+    if (segment.isEmpty) continue;
+    final pairs = segment.split('&');
+    for (final pair in pairs) {
+      final eqIdx = pair.indexOf('=');
+      if (eqIdx > 0) {
+        final key = pair.substring(0, eqIdx).trim();
+        final value = pair.substring(eqIdx + 1).trim();
+        if (key.isNotEmpty && value.isNotEmpty) {
+          headers[key] = value;
+        }
+      }
+    }
+  }
+  return ParsedStreamUrl(mainUrl, headers);
 }

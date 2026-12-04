@@ -51,7 +51,36 @@ class GatewayStreamExtractor {
     final blocked = html.trim().toLowerCase() == 'blocked' ||
         (html.length < 200 && html.toLowerCase().contains('blocked'));
     if (blocked) return null;
-    // Extract encrypted stream even if the page also loads reCAPTCHA scripts.
+
+    final v2Match = RegExp(r'''window\.__PLAYER_CONFIG__\s*=\s*["']([^"']+)["']''').firstMatch(html);
+    if (v2Match != null) {
+      final configPayload = v2Match.group(1);
+      if (configPayload != null && configPayload.isNotEmpty) {
+        const v2Key = 'C9aK2t8wS5m1vTvN3uR7hD4tV8s6c2b1x0y9z8w7v6u5t4s3r2q1';
+        final decryptedJson = _xorDecrypt(configPayload, v2Key);
+        if (decryptedJson.isNotEmpty) {
+          try {
+            final json = jsonDecode(decryptedJson);
+            final keyPart = json['keyPart'] as String? ?? '';
+            final payloadEnc = json['payload'] as String? ?? '';
+            final keysEnc = json['keys'] as String? ?? '';
+            final streamUrl = (payloadEnc.isNotEmpty && keyPart.isNotEmpty)
+                ? _xorDecrypt(payloadEnc, keyPart)
+                : '';
+            final clearKeyRaw = (keysEnc.isNotEmpty && keyPart.isNotEmpty)
+                ? _xorDecrypt(keysEnc, keyPart)
+                : '';
+            if (streamUrl.isNotEmpty) {
+              return GatewayExtracted(
+                streamUrl: streamUrl,
+                isHls: streamUrl.toLowerCase().contains('.m3u8'),
+                clearKeyRaw: clearKeyRaw,
+              );
+            }
+          } catch (_) {}
+        }
+      }
+    }
 
     final fields = _parseFields(html, requireStream: true);
     if (fields != null) return _toExtracted(fields);
@@ -220,32 +249,6 @@ class GatewayStreamExtractor {
       return '';
     }
   }
-
-  /// Hard bot walls only (Cloudflare / human-check) with no encrypted stream payload.
-  /// Soft `recaptcha` script tags on PHP gateways must not match.
-  static bool looksLikeHardBotChallenge(String html) {
-    final t = html.toLowerCase();
-    final hasStreamPayload = t.contains('encryptedmpd') ||
-        t.contains('encryptedstream') ||
-        t.contains('encryptedurl') ||
-        t.contains('encryptedhls') ||
-        t.contains('encrypteddash') ||
-        t.contains('encryptedmanifest') ||
-        t.contains('keypart') ||
-        t.contains('xorkey') ||
-        t.contains('decryptkey');
-    if (hasStreamPayload) return false;
-    return t.contains('cf-challenge') ||
-        t.contains('challenge-platform') ||
-        t.contains('just a moment') ||
-        t.contains('verify you are human') ||
-        t.contains('attention required') ||
-        t.contains('checking your browser') ||
-        (t.contains('g-recaptcha') && t.contains('data-sitekey') && html.length < 12000);
-  }
-
-  @Deprecated('Use looksLikeHardBotChallenge')
-  static bool looksLikeBotChallenge(String html) => looksLikeHardBotChallenge(html);
 }
 
 class _ParsedFields {

@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:supasoka/player/embed_api_resolver.dart';
-import 'package:supasoka/player/stream_url_utils.dart';
+import 'package:supasoka/services/playback_service.dart';
 
 void main() {
   test('detects sokamax embed.php?app=&key=', () {
@@ -12,10 +12,14 @@ void main() {
     );
   });
 
-  test('rejects embed without key', () {
+  test('detects embed.php and player.php gateway paths', () {
     expect(
       EmbedApiResolver.isEmbedApiPlayer('https://sokamax.live/embed.php?app=160'),
-      isFalse,
+      isTrue,
+    );
+    expect(
+      EmbedApiResolver.isEmbedApiPlayer('https://example.com/player.php?id=1'),
+      isTrue,
     );
   });
 

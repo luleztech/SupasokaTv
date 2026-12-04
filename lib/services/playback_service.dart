@@ -5,9 +5,38 @@ import 'package:http/http.dart' as http;
 import 'package:supasoka/config/api_config.dart';
 import 'package:supasoka/data/app_data.dart';
 import 'package:supasoka/player/embed_api_resolver.dart';
-import 'package:supasoka/player/stream_url_utils.dart';
 import 'package:supasoka/services/app_update_service.dart';
 import 'package:supasoka/services/user_identity.dart';
+
+/// Cleans pasted stream URLs (drops zero-width chars, joins line breaks, unwraps quotes).
+String normalizeStreamUrl(String raw) {
+  var s = raw.replaceAll(RegExp(r'[\u200B-\u200D\uFEFF]'), '').trim();
+  if (s.isEmpty) return '';
+  if ((s.startsWith('"') && s.endsWith('"')) ||
+      (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.substring(1, s.length - 1).trim();
+  }
+  s = s.replaceAll(RegExp(r'[\r\n]+'), '');
+  final match = RegExp(r'https?://\S+', caseSensitive: false).firstMatch(s);
+  if (match != null) {
+    var found = match.group(0)!;
+    if (found.endsWith('"') || found.endsWith("'")) {
+      found = found.substring(0, found.length - 1);
+    }
+    return found.trim();
+  }
+  return s.contains(RegExp(r'\s')) ? '' : s;
+}
+
+/// Returns the first non-empty normalized stream URL from [candidates].
+String firstStreamUrl(Iterable<Object?> candidates) {
+  for (final c in candidates) {
+    if (c == null) continue;
+    final url = normalizeStreamUrl(c.toString());
+    if (url.isNotEmpty) return url;
+  }
+  return '';
+}
 
 enum PlaybackResolveCode { ok, updateRequired, premiumRequired, unavailable }
 
@@ -35,14 +64,16 @@ class ApiPlaybackSession {
 
 String normalizePlaybackAudioLanguage(String? raw) {
   final r = (raw ?? 'sw').toLowerCase().trim();
-  if (r == 'en' || r.startsWith('en-') || r == 'english' || r == 'eng')
+  if (r == 'en' || r.startsWith('en-') || r == 'english' || r == 'eng') {
     return 'en';
+  }
   if (r == 'sw' ||
       r.startsWith('sw-') ||
       r == 'swahili' ||
       r == 'kiswahili' ||
-      r == 'swa')
+      r == 'swa') {
     return 'sw';
+  }
   return 'sw';
 }
 
@@ -190,8 +221,9 @@ _playbackCache = {};
 ApiPlaybackSession? peekCachedPlayback(int channelId) {
   final cached = _playbackCache[channelId];
   if (cached == null) return null;
-  if (DateTime.now().difference(cached.fetchedAt) >= _playbackCacheTtl)
+  if (DateTime.now().difference(cached.fetchedAt) >= _playbackCacheTtl) {
     return null;
+  }
   return cached.session;
 }
 

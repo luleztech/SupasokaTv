@@ -1,6 +1,8 @@
 /** ClearKey scheme the phone already understands. Widevine/PlayReady stay off this manifest. */
 export const CLEARKEY_SCHEME = 'urn:uuid:1077efec-c0b2-4d02-ace3-3c1e52e2fb4b';
 
+const SUPASOKA_APP_PACKAGE = 'com.ayubu.supasoka';
+
 const STRIP_ON_CLEARKEY = [
   'edef8ba9-79d6-4ace-a3c8-27dcd51d21ed',
   '9a04f079-9840-4286-ab92-e65be0885f95',
@@ -12,7 +14,7 @@ const STRIP_ON_CLEARKEY = [
 const STRIP_ON_WIDEVINE = ['9a04f079-9840-4286-ab92-e65be0885f95', 'playready', 'wiseplay'];
 
 export const BROWSER_UA =
-  'Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.4430.91 Mobile Safari/537.36';
+  'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.6723.107 Mobile Safari/537.36';
 
 export type ResolvedMedia = {
   streamUrl: string;
@@ -40,35 +42,9 @@ function intEnv(name: string, fallback: number): number {
   return Number.isFinite(n) && n >= 144 && n <= 2160 ? n : fallback;
 }
 
-export function packageCandidatesFrom(primaryRaw: string, fallbacksRaw: string): string[] {
-  const primary = primaryRaw.trim() || 'com.washatv';
-  const fallbacks = fallbacksRaw
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const out: string[] = [];
-  for (const name of [primary, ...fallbacks]) {
-    if (!out.includes(name)) out.push(name);
-  }
-  return out;
-}
-
-/**
- * Packages tried against embed/gateway hosts.
- * The package that already works for this app is first, so a washa outage
- * cannot stall channels that play today. com.washatv is next, for gateways
- * that answer "App Haijatambuliwa" to the real app id.
- * Set EMBED_PACKAGE_NAME to force a different first package.
- */
+/** Playback gateway requests must always identify this installed app. */
 export function packageCandidates(): string[] {
-  const configured = (process.env.EMBED_PACKAGE_NAME || '').trim();
-  if (configured) {
-    return packageCandidatesFrom(
-      configured,
-      process.env.EMBED_PACKAGE_FALLBACKS || 'com.washatv,com.nurhd.tv,com.ayubu.supasoka',
-    );
-  }
-  return packageCandidatesFrom('com.ayubu.supasoka', 'com.washatv,com.nurhd.tv');
+  return [SUPASOKA_APP_PACKAGE];
 }
 
 export function playerPolicy(): {
@@ -78,7 +54,7 @@ export function playerPolicy(): {
   segmentProxy: false;
 } {
   return {
-    appPackageHeader: (process.env.EMBED_PACKAGE_NAME || '').trim() || 'com.washatv',
+    appPackageHeader: SUPASOKA_APP_PACKAGE,
     clearKeyMaxHeight: intEnv('CLEARKEY_MAX_HEIGHT', 720),
     widevineMaxHeight: intEnv('WIDEVINE_MAX_HEIGHT', 480),
     segmentProxy: false,

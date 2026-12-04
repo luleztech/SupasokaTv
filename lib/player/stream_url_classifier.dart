@@ -1,3 +1,5 @@
+import 'package:supasoka/player/playback_http_headers.dart';
+
 /// URL classification aligned with `/player/StreamUrlClassifier.kt` (EaMax gateway pages).
 class StreamUrlClassifier {
   StreamUrlClassifier._();
@@ -48,5 +50,4 @@ class StreamUrlClassifier {
 }
 
 /// Same UA as [playbackHttpHeaders] / native ExoPlayer (real Chrome mobile — avoids bot checks).
-const String kBrowserPlaybackUserAgent =
-    'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
+const String kBrowserPlaybackUserAgent = playbackChromeUserAgent;

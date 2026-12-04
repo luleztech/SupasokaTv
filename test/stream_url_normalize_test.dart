@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:supasoka/player/stream_url_utils.dart';
+import 'package:supasoka/services/playback_service.dart';
 
 void main() {
   test('joins a line-wrapped link and drops invisible characters', () {

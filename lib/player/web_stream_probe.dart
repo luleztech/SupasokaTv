@@ -51,13 +51,19 @@ class WebStreamProbe {
 
     // Fast paths first — manifest URLs must not be treated as gateways (/stream/ in path).
     if (RegExp(r'\.m3u8?(\?|#|$)', caseSensitive: false).hasMatch(original) ||
-        RegExp(r'[?&](format|type)=m3u8?(\b|&|$)', caseSensitive: false).hasMatch(original)) {
+        RegExp(
+          r'[?&](format|type)=m3u8?(\b|&|$)',
+          caseSensitive: false,
+        ).hasMatch(original)) {
       return _direct(original, config, WebResolvedKind.hls, headers);
     }
     if (RegExp(r'\.mpd(\?|#|$)', caseSensitive: false).hasMatch(original)) {
       return _direct(original, config, WebResolvedKind.dash, headers);
     }
-    if (RegExp(r'\.(mp4|m4v|webm|mkv|mov)(\?|#|$)', caseSensitive: false).hasMatch(original)) {
+    if (RegExp(
+      r'\.(mp4|m4v|webm|mkv|mov)(\?|#|$)',
+      caseSensitive: false,
+    ).hasMatch(original)) {
       return _direct(original, config, WebResolvedKind.progressive, headers);
     }
     if (isLikelyIptvLiveUrl(original)) {
@@ -66,8 +72,36 @@ class WebStreamProbe {
 
     // embed.php?app=&key= (sokamax) — JSON API before HTML scrape / WebView.
     if (EmbedApiResolver.isEmbedApiPlayer(original)) {
-      final embedded = await EmbedApiResolver.resolve(original, originalUrl: original);
-      if (embedded != null) return embedded;
+      final embedded = await EmbedApiResolver.resolve(original);
+      if (embedded != null) {
+        final kind = switch (embedded.streamType.toUpperCase()) {
+          'HLS' => WebResolvedKind.hls,
+          'DASH' => WebResolvedKind.dash,
+          _ => WebResolvedKind.adaptive,
+        };
+        final resolvedHeaders = Map<String, String>.from(headers)
+          ..addAll(embedded.headers);
+        final embeddedDrmType = embedded.drmType.trim().toUpperCase();
+        final drmType = embeddedDrmType.isNotEmpty && embeddedDrmType != 'NONE'
+            ? embeddedDrmType
+            : config.normalizedDrmType;
+        return WebStreamProbeResult(
+          kind: kind,
+          playbackUrl: embedded.streamUrl,
+          originalUrl: original,
+          headers: resolvedHeaders,
+          licenseUrl: embedded.licenseUrl.isNotEmpty
+              ? embedded.licenseUrl
+              : config.licenseUrl,
+          clearKeyRaw: embedded.clearKey.isNotEmpty
+              ? embedded.clearKey
+              : config.clearKeyRaw,
+          authToken: embedded.authToken.isNotEmpty
+              ? embedded.authToken
+              : config.token,
+          drmType: drmType,
+        );
+      }
       return _gatewayFallback(original, config, headers);
     }
 
@@ -123,7 +157,8 @@ class WebStreamProbe {
   ) async {
     try {
       final html = await _fetchBody(url, headers, gatewayStyle: true);
-      final extracted = GatewayStreamExtractor.extract(html) ??
+      final extracted =
+          GatewayStreamExtractor.extract(html) ??
           GatewayStreamExtractor.extractDrmFromHtml(html);
       if (extracted != null && extracted.streamUrl.startsWith('http')) {
         final merged = Map<String, String>.from(headers);
@@ -140,12 +175,16 @@ class WebStreamProbe {
         var drm = config.normalizedDrmType;
         if (drm == 'NONE') {
           if (license.isNotEmpty) {
-            drm = license.toLowerCase().contains('playready') ? 'PLAYREADY' : 'WIDEVINE';
+            drm = license.toLowerCase().contains('playready')
+                ? 'PLAYREADY'
+                : 'WIDEVINE';
           } else if (clearKey.isNotEmpty) {
             drm = 'CLEARKEY';
           }
         }
-        final kind = extracted.isHls ? WebResolvedKind.hls : WebResolvedKind.dash;
+        final kind = extracted.isHls
+            ? WebResolvedKind.hls
+            : WebResolvedKind.dash;
         return WebStreamProbeResult(
           kind: kind,
           playbackUrl: extracted.streamUrl,
@@ -170,10 +209,6 @@ class WebStreamProbe {
           authToken: config.token,
           drmType: config.normalizedDrmType,
         );
-      }
-
-      if (GatewayStreamExtractor.looksLikeHardBotChallenge(html)) {
-        return _gatewayFallback(url, config, headers);
       }
     } catch (_) {}
 
@@ -207,14 +242,20 @@ class WebStreamProbe {
         ? 'text/html,application/xhtml+xml,application/xml;q=0.9,application/dash+xml,application/vnd.apple.mpegurl;q=0.8,*/*;q=0.7'
         : 'application/dash+xml,application/vnd.apple.mpegurl,application/x-mpegURL,application/xml,text/xml,*/*;q=0.8';
 
-    final reqHeaders = Map<String, String>.from(headers)..putIfAbsent('Accept', () => accept);
+    final reqHeaders = Map<String, String>.from(headers)
+      ..putIfAbsent('Accept', () => accept);
 
     http.Response response;
     try {
       response = await http
-          .get(Uri.parse(url), headers: {...reqHeaders, 'Range': 'bytes=0-$_rangeBytes'})
+          .get(
+            Uri.parse(url),
+            headers: {...reqHeaders, 'Range': 'bytes=0-$_rangeBytes'},
+          )
           .timeout(const Duration(seconds: 10));
-      if (response.statusCode == 404 || response.statusCode == 403 || response.statusCode == 416) {
+      if (response.statusCode == 404 ||
+          response.statusCode == 403 ||
+          response.statusCode == 416) {
         response = await http
             .get(Uri.parse(url), headers: reqHeaders)
             .timeout(const Duration(seconds: 10));
@@ -227,7 +268,13 @@ class WebStreamProbe {
     final body = response.body.length > _maxReadBytes
         ? response.body.substring(0, _maxReadBytes)
         : response.body;
-    final ct = response.headers['content-type']?.split(';').first.trim().toLowerCase() ?? '';
+    final ct =
+        response.headers['content-type']
+            ?.split(';')
+            .first
+            .trim()
+            .toLowerCase() ??
+        '';
     final finalUrl = response.request?.url.toString() ?? url;
     final ok = status >= 200 && status < 300 || status == 206;
 
@@ -299,7 +346,9 @@ class WebStreamProbe {
     final h = Map<String, String>.from(headers);
     h.putIfAbsent('Accept', () => 'text/html,application/xhtml+xml,*/*;q=0.8');
     h.putIfAbsent('User-Agent', () => _browserUa);
-    final res = await http.get(Uri.parse(url), headers: h).timeout(const Duration(seconds: 12));
+    final res = await http
+        .get(Uri.parse(url), headers: h)
+        .timeout(const Duration(seconds: 12));
     if (res.statusCode < 200 || res.statusCode >= 400) {
       throw StateError('HTTP ${res.statusCode}');
     }
@@ -308,7 +357,8 @@ class WebStreamProbe {
 
   static Map<String, String> _buildRequestHeaders(WebPlaybackConfig config) {
     final h = mergePlaybackHeaders(config.url, config.headers);
-    if (config.token.isNotEmpty && !h.keys.any((k) => k.toLowerCase() == 'authorization')) {
+    if (config.token.isNotEmpty &&
+        !h.keys.any((k) => k.toLowerCase() == 'authorization')) {
       h['Authorization'] = 'Bearer ${config.token}';
     }
     h.putIfAbsent('User-Agent', () => _browserUa);
@@ -316,12 +366,17 @@ class WebStreamProbe {
   }
 
   static bool _looksLikeHtml(String s) {
-    final t = (s.length > 12288 ? s.substring(0, 12288) : s).trim().toLowerCase();
+    final t = (s.length > 12288 ? s.substring(0, 12288) : s)
+        .trim()
+        .toLowerCase();
     if (t.startsWith('#extm3u')) return false;
     return t.startsWith('<!doctype') ||
         t.contains('<html') ||
         t.contains('<head') ||
-        (t.startsWith('<') && (t.contains('<script') || t.contains('<iframe') || t.contains('<body')));
+        (t.startsWith('<') &&
+            (t.contains('<script') ||
+                t.contains('<iframe') ||
+                t.contains('<body')));
   }
 
   static bool _looksLikeLogin(String s) {
@@ -339,7 +394,9 @@ class WebStreamProbe {
     final tl = t.toLowerCase();
     if (t.startsWith('#EXTM3U')) return false;
     if (_looksLikeHtml(t)) return false;
-    if (t.startsWith('<?xml')) return tl.contains('<mpd') || tl.contains('mpeg:dash:schema:mpd');
+    if (t.startsWith('<?xml')) {
+      return tl.contains('<mpd') || tl.contains('mpeg:dash:schema:mpd');
+    }
     final idx = tl.indexOf('<mpd');
     return idx >= 0 && idx <= 4096;
   }

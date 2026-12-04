@@ -5,7 +5,7 @@ import 'package:ionicons/ionicons.dart';
 import 'package:provider/provider.dart';
 import 'package:supasoka/data/app_data.dart';
 import 'package:supasoka/screens/payment_screen.dart';
-import 'package:supasoka/player/channel_playback.dart';
+import 'package:supasoka/screens/player/player_screen.dart';
 import 'package:supasoka/services/content_store.dart';
 import 'package:supasoka/services/subscription_store.dart';
 import 'package:supasoka/theme/app_theme.dart';
@@ -22,9 +22,13 @@ class LiveScreen extends StatelessWidget {
   void _openChannel(BuildContext context, int channelId) {
     final store = context.read<ContentStore>();
     final ch = store.channelById(channelId);
-    final isPremium = SubscriptionStore.premiumUntilNotifier.value?.isAfter(DateTime.now()) ?? false;
+    final isPremium =
+        SubscriptionStore.premiumUntilNotifier.value?.isAfter(DateTime.now()) ??
+        false;
     if (ch != null && !ch.free && !isPremium) {
-      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const PaymentScreen()));
+      Navigator.of(
+        context,
+      ).push(MaterialPageRoute<void>(builder: (_) => const PaymentScreen()));
     } else {
       openChannelPlayback(context, channelId);
     }
@@ -37,6 +41,7 @@ class LiveScreen extends StatelessWidget {
     final w = MediaQuery.sizeOf(context).width;
     final cellW = (w - 32 - 12) / 2;
     final bannerH = cellW * 9 / 16;
+
     /// Match tiles are 16:9 only — title/channel overlay inside the poster ([_LiveMatchCard]).
     final tileH = bannerH;
     final matches = store.liveMatches;
@@ -45,119 +50,160 @@ class LiveScreen extends StatelessWidget {
       children: [
         const PremiumAmbientBackground(),
         ColoredBox(
-      color: Colors.transparent,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const AppHeader(title: 'Live', subtitle: '● ON AIR'),
-          Expanded(
-            child: RefreshIndicator.noSpinner(
-              onRefresh: () => AppLoader.run(context.read<ContentStore>().refresh),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  /// Approximate height of [_liveNowHeading] so empty state centers in remaining viewport.
-                  const headingReserve = 56.0;
+          color: Colors.transparent,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const AppHeader(title: 'Live', subtitle: '● ON AIR'),
+              Expanded(
+                child: RefreshIndicator.noSpinner(
+                  onRefresh: () =>
+                      AppLoader.run(context.read<ContentStore>().refresh),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      /// Approximate height of [_liveNowHeading] so empty state centers in remaining viewport.
+                      const headingReserve = 56.0;
 
-                  Widget liveHeading() {
-                    return Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text.rich(
-                            TextSpan(
-                              children: [
-                                TextSpan(text: 'LIVE ', style: orbitron(13, weight: FontWeight.w700).copyWith(color: t.text)),
-                                TextSpan(text: 'NOW', style: orbitron(13, weight: FontWeight.w700).copyWith(color: t.accent)),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            'Tap any channel to watch live',
-                            style: rajdhani(12).copyWith(color: t.text2, height: 1.05),
-                          ),
-                        ],
-                      ),
-                    );
-                  }
-
-                  return SingleChildScrollView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(minHeight: constraints.maxHeight),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          liveHeading(),
-                          if (!store.ready && matches.isEmpty)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(16, 0, 16, 90),
-                              child: GridView.builder(
-                                shrinkWrap: true,
-                                physics: const NeverScrollableScrollPhysics(),
-                                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: 2,
-                                  mainAxisSpacing: 10,
-                                  crossAxisSpacing: 12,
-                                  childAspectRatio: cellW / tileH,
+                      Widget liveHeading() {
+                        return Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text.rich(
+                                TextSpan(
+                                  children: [
+                                    TextSpan(
+                                      text: 'LIVE ',
+                                      style: orbitron(
+                                        13,
+                                        weight: FontWeight.w700,
+                                      ).copyWith(color: t.text),
+                                    ),
+                                    TextSpan(
+                                      text: 'NOW',
+                                      style: orbitron(
+                                        13,
+                                        weight: FontWeight.w700,
+                                      ).copyWith(color: t.accent),
+                                    ),
+                                  ],
                                 ),
-                                itemCount: 6,
-                                itemBuilder: (context, i) => const ShimmerBox(radius: 16),
                               ),
-                            )
-                          else if (matches.isEmpty)
-                            SizedBox(
-                              height: math.max(120.0, constraints.maxHeight - headingReserve),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 24),
-                                child: Center(
-                                  child: Text(
-                                    'Hakuna mechi za moja kwa moja zilizo orodheshwa.',
-                                    textAlign: TextAlign.center,
-                                    style: rajdhani(14, weight: FontWeight.w600).copyWith(color: t.text2),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Tap any channel to watch live',
+                                style: rajdhani(
+                                  12,
+                                ).copyWith(color: t.text2, height: 1.05),
+                              ),
+                            ],
+                          ),
+                        );
+                      }
+
+                      return SingleChildScrollView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            minHeight: constraints.maxHeight,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              liveHeading(),
+                              if (!store.ready && matches.isEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    16,
+                                    0,
+                                    16,
+                                    90,
+                                  ),
+                                  child: GridView.builder(
+                                    shrinkWrap: true,
+                                    physics:
+                                        const NeverScrollableScrollPhysics(),
+                                    gridDelegate:
+                                        SliverGridDelegateWithFixedCrossAxisCount(
+                                          crossAxisCount: 2,
+                                          mainAxisSpacing: 10,
+                                          crossAxisSpacing: 12,
+                                          childAspectRatio: cellW / tileH,
+                                        ),
+                                    itemCount: 6,
+                                    itemBuilder: (context, i) =>
+                                        const ShimmerBox(radius: 16),
+                                  ),
+                                )
+                              else if (matches.isEmpty)
+                                SizedBox(
+                                  height: math.max(
+                                    120.0,
+                                    constraints.maxHeight - headingReserve,
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 24,
+                                    ),
+                                    child: Center(
+                                      child: Text(
+                                        'Hakuna mechi za moja kwa moja zilizo orodheshwa.',
+                                        textAlign: TextAlign.center,
+                                        style: rajdhani(
+                                          14,
+                                          weight: FontWeight.w600,
+                                        ).copyWith(color: t.text2),
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              else
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    16,
+                                    0,
+                                    16,
+                                    90,
+                                  ),
+                                  child: GridView.builder(
+                                    shrinkWrap: true,
+                                    physics:
+                                        const NeverScrollableScrollPhysics(),
+                                    gridDelegate:
+                                        SliverGridDelegateWithFixedCrossAxisCount(
+                                          crossAxisCount: 2,
+                                          mainAxisSpacing: 10,
+                                          crossAxisSpacing: 12,
+                                          childAspectRatio: cellW / tileH,
+                                        ),
+                                    itemCount: matches.length,
+                                    itemBuilder: (context, i) {
+                                      final m = matches[i];
+                                      final channelId = m.channelId;
+                                      final ch = store.channelById(channelId);
+                                      if (ch == null) {
+                                        return const SizedBox.shrink();
+                                      }
+                                      return _LiveMatchCard(
+                                        match: m,
+                                        channel: ch,
+                                        onPress: () =>
+                                            _openChannel(context, channelId),
+                                      );
+                                    },
                                   ),
                                 ),
-                              ),
-                            )
-                          else
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(16, 0, 16, 90),
-                              child: GridView.builder(
-                                shrinkWrap: true,
-                                physics: const NeverScrollableScrollPhysics(),
-                                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: 2,
-                                  mainAxisSpacing: 10,
-                                  crossAxisSpacing: 12,
-                                  childAspectRatio: cellW / tileH,
-                                ),
-                                itemCount: matches.length,
-                                itemBuilder: (context, i) {
-                                  final m = matches[i];
-                                  final channelId = m.channelId;
-                                  final ch = store.channelById(channelId);
-                                  if (ch == null) {
-                                    return const SizedBox.shrink();
-                                  }
-                                  return _LiveMatchCard(
-                                    match: m,
-                                    channel: ch,
-                                    onPress: () => _openChannel(context, channelId),
-                                  );
-                                },
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
               ),
-            ),
+            ],
           ),
-        ],
-      ),
         ),
       ],
     );
@@ -165,7 +211,11 @@ class LiveScreen extends StatelessWidget {
 }
 
 class _LiveMatchCard extends StatelessWidget {
-  const _LiveMatchCard({required this.match, required this.channel, required this.onPress});
+  const _LiveMatchCard({
+    required this.match,
+    required this.channel,
+    required this.onPress,
+  });
 
   final LiveMatch match;
   final Channel channel;
@@ -223,11 +273,16 @@ class _LiveMatchCard extends StatelessWidget {
                     top: 8,
                     left: 8,
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 5,
+                      ),
                       decoration: BoxDecoration(
                         color: t.red,
                         borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.18),
+                        ),
                         boxShadow: [
                           BoxShadow(
                             color: Colors.black.withValues(alpha: 0.45),
@@ -242,15 +297,18 @@ class _LiveMatchCard extends StatelessWidget {
                           Container(
                             width: 6,
                             height: 6,
-                            decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+                            decoration: const BoxDecoration(
+                              color: Colors.white,
+                              shape: BoxShape.circle,
+                            ),
                           ),
                           const SizedBox(width: 6),
                           Text(
                             'LIVE',
-                            style: orbitron(9, weight: FontWeight.w900).copyWith(
-                              color: Colors.white,
-                              letterSpacing: 1.3,
-                            ),
+                            style: orbitron(
+                              9,
+                              weight: FontWeight.w900,
+                            ).copyWith(color: Colors.white, letterSpacing: 1.3),
                           ),
                         ],
                       ),
@@ -261,18 +319,23 @@ class _LiveMatchCard extends StatelessWidget {
                       top: 8,
                       right: 8,
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
                         decoration: BoxDecoration(
                           color: Colors.black.withValues(alpha: 0.55),
                           borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.14),
+                          ),
                         ),
                         child: Text(
                           match.sport.toUpperCase(),
-                          style: rajdhani(10, weight: FontWeight.w700).copyWith(
-                            color: Colors.white,
-                            letterSpacing: 0.5,
-                          ),
+                          style: rajdhani(
+                            10,
+                            weight: FontWeight.w700,
+                          ).copyWith(color: Colors.white, letterSpacing: 0.5),
                         ),
                       ),
                     ),
@@ -300,16 +363,20 @@ class _LiveMatchCard extends StatelessWidget {
                             match.title,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: rajdhani(11.5, weight: FontWeight.w700).copyWith(
-                              color: Colors.white,
-                              height: 1.08,
-                            ),
+                            style: rajdhani(
+                              11.5,
+                              weight: FontWeight.w700,
+                            ).copyWith(color: Colors.white, height: 1.08),
                           ),
                           const SizedBox(height: 5),
                           Row(
                             crossAxisAlignment: CrossAxisAlignment.center,
                             children: [
-                              Icon(Ionicons.tv_outline, size: 14, color: t.accent),
+                              Icon(
+                                Ionicons.tv_outline,
+                                size: 14,
+                                color: t.accent,
+                              ),
                               const SizedBox(width: 5),
                               Expanded(
                                 flex: 4,
@@ -317,19 +384,29 @@ class _LiveMatchCard extends StatelessWidget {
                                   channel.name,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: rajdhani(10.5, weight: FontWeight.w600).copyWith(
-                                    color: Colors.white.withValues(alpha: 0.88),
-                                  ),
+                                  style: rajdhani(10.5, weight: FontWeight.w600)
+                                      .copyWith(
+                                        color: Colors.white.withValues(
+                                          alpha: 0.88,
+                                        ),
+                                      ),
                                 ),
                               ),
-                              if (match.matchTime != null && match.matchTime!.trim().isNotEmpty)
+                              if (match.matchTime != null &&
+                                  match.matchTime!.trim().isNotEmpty)
                                 Flexible(
                                   flex: 3,
                                   child: Row(
                                     mainAxisAlignment: MainAxisAlignment.end,
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Icon(Ionicons.time_outline, size: 12, color: Colors.white.withValues(alpha: 0.65)),
+                                      Icon(
+                                        Ionicons.time_outline,
+                                        size: 12,
+                                        color: Colors.white.withValues(
+                                          alpha: 0.65,
+                                        ),
+                                      ),
                                       const SizedBox(width: 3),
                                       Flexible(
                                         child: Text(
@@ -337,9 +414,15 @@ class _LiveMatchCard extends StatelessWidget {
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           textAlign: TextAlign.end,
-                                          style: rajdhani(9.5, weight: FontWeight.w600).copyWith(
-                                            color: Colors.white.withValues(alpha: 0.75),
-                                          ),
+                                          style:
+                                              rajdhani(
+                                                9.5,
+                                                weight: FontWeight.w600,
+                                              ).copyWith(
+                                                color: Colors.white.withValues(
+                                                  alpha: 0.75,
+                                                ),
+                                              ),
                                         ),
                                       ),
                                     ],

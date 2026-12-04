@@ -1,4 +1,5 @@
 const TOK_PATTERN = /\/tok_([^.]+)\.([^.]+)\.([^/]+)\//;
+export const SUPASOKA_APP_PACKAGE = 'com.ayubu.supasoka';
 
 function decodeBase64Url(segment: string): string | null {
   try {
@@ -56,8 +57,8 @@ export function withChannelRequestHeaders(
   return headers;
 }
 
-const CHROME_MOBILE_UA =
-  'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
+export const PLAYBACK_BROWSER_UA =
+  'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.6723.107 Mobile Safari/537.36';
 
 const IPTV_PORT_PATH = /^https?:\/\/[^/]+:\d{2,5}\/(live|stream|play|hls|iptv|channel|ch)\//i;
 const IPTV_PORT_TRIPLE = /^https?:\/\/[^/]+:\d{2,5}\/[^/]+\/[^/]+\/[^/?#]+$/i;
@@ -121,14 +122,14 @@ export function playbackHeadersForStreamUrl(rawUrl: string): Record<string, stri
 
   if (isDirectMediaUrl(u)) {
     const headers: Record<string, string> = {
-      'User-Agent': CHROME_MOBILE_UA,
+      'User-Agent': PLAYBACK_BROWSER_UA,
       Accept: '*/*',
       'Accept-Language': 'en-US,en;q=0.9,sw;q=0.8',
       Connection: 'keep-alive',
     };
     // Plain HTTP bridges reject the playlist unless the request names this app.
     if (parsed.protocol === 'http:') {
-      headers['X-Requested-With'] = 'com.ayubu.supasoka';
+      headers['X-Requested-With'] = SUPASOKA_APP_PACKAGE;
     }
     return headers;
   }
@@ -140,14 +141,14 @@ export function playbackHeadersForStreamUrl(rawUrl: string): Record<string, stri
   const headers: Record<string, string> = {
     Referer: referer,
     Origin: originHeader,
-    'User-Agent': CHROME_MOBILE_UA,
+    'User-Agent': PLAYBACK_BROWSER_UA,
     Connection: 'keep-alive',
     'Accept-Language': 'en-US,en;q=0.9,sw;q=0.8',
     Accept:
       'text/html,application/xhtml+xml,application/xml;q=0.9,application/dash+xml,application/vnd.apple.mpegurl;q=0.8,*/*;q=0.7',
   };
   if (u.toLowerCase().includes('.php')) {
-    headers['X-Requested-With'] = 'com.ayubu.supasoka';
+    headers['X-Requested-With'] = SUPASOKA_APP_PACKAGE;
   }
   return headers;
 }

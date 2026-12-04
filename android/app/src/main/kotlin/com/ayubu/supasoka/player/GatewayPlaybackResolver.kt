@@ -186,7 +186,7 @@ object GatewayPlaybackResolver {
         sessionHeaders: Map<String, String> = emptyMap(),
     ): Resolved? {
         val client = newCookieClient()
-        // API / admin headers (e.g. X-Requested-With: com.washatv) win over defaults.
+        // API / admin headers win over defaults except for the pinned app identity.
         val headers = PlaybackHttpHeaders.merge(sessionHeaders, gatewayUrl)
 
         val pageHtml = if (PlayerRuntimeConfig.warmCookies) {

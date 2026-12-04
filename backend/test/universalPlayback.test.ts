@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { playbackHeadersForStreamUrl } from '../src/lib/cdnTokenHeaders.ts';
 import { classifyStreamUrl } from '../src/lib/streamUrl.ts';
 import {
+  BROWSER_UA,
   capMpdVideoHeight,
   isBlockedGatewayBody,
-  packageCandidatesFrom,
+  packageCandidates,
   presentResolvedMedia,
+  playerPolicy,
   rewriteHlsForPhone,
   rewriteMpdForPhone,
   type ResolvedMedia,
@@ -21,20 +24,40 @@ function media(overrides: Partial<ResolvedMedia>): ResolvedMedia {
     clearKey: '',
     licenseUrl: '',
     licenseHeaders: {},
-    mediaHeaders: { 'User-Agent': 'ExoPlayer', Referer: 'https://embed.example/' },
+    mediaHeaders: { 'User-Agent': BROWSER_UA, Referer: 'https://embed.example/' },
     rewrite: 'none',
     ...overrides,
   };
 }
 
 describe('package and url class', () => {
-  it('uses com.washatv first and keeps the app id as a fallback only', () => {
-    const packages = packageCandidatesFrom(
-      'com.washatv',
-      'com.washatv,com.nurhd.tv,com.ayubu.supasoka',
-    );
-    assert.equal(packages[0], 'com.washatv');
-    assert.deepEqual(packages, ['com.washatv', 'com.nurhd.tv', 'com.ayubu.supasoka']);
+  it('uses only the Supasoka package id for gateway requests', () => {
+    assert.deepEqual(packageCandidates(), ['com.ayubu.supasoka']);
+    assert.equal(playerPolicy().appPackageHeader, 'com.ayubu.supasoka');
+  });
+
+  describe('CDN playback headers', () => {
+    it('identifies plain HTTP media requests as Supasoka', () => {
+      const headers = playbackHeadersForStreamUrl('http://stream.example/live/channel');
+      assert.equal(headers['X-Requested-With'], 'com.ayubu.supasoka');
+    });
+
+    it('uses the shared mobile browser user-agent', () => {
+      const payload = Buffer.from(JSON.stringify({ url: 'https://tv.example/' })).toString(
+        'base64url',
+      );
+      const headers = playbackHeadersForStreamUrl(
+        `https://cdn.example/tok_header.${payload}.signature/master.mpd`,
+      );
+
+      assert.equal(headers['User-Agent'], BROWSER_UA);
+      assert.equal(
+        BROWSER_UA,
+        'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.6723.107 Mobile Safari/537.36',
+      );
+      assert.equal(headers.Referer, 'https://tv.example/');
+      assert.equal(headers.Origin, 'https://tv.example');
+    });
   });
 
   it('classifies the gateway shapes without treating a direct manifest as a gateway', () => {
@@ -64,9 +87,9 @@ describe('present to the installed app', () => {
         licenseUrl: 'https://license.example/wv',
         licenseHeaders: { 'nv-authorizations': 'secret' },
         mediaHeaders: {
-          'User-Agent': 'ExoPlayer',
+          'User-Agent': BROWSER_UA,
           Referer: 'https://embed.example/',
-          'X-Requested-With': 'com.washatv',
+          'X-Requested-With': 'com.ayubu.supasoka',
           'nv-authorizations': 'secret',
         },
       }),
