@@ -21,6 +21,7 @@ import {
   isPremiumUntilActive,
   ensurePublicUserRow,
   isValidPublicUserId,
+  deleteOwnedAccount,
 } from '../../services/userDirectory';
 import {
   checkDevice,
@@ -219,7 +220,7 @@ publicRouter.get('/channels/:channelId/play.m3u8', async (req, res, next) => {
 });
 
 /** Proxies token-bound CDN manifests/segments (Azam/Nagra `tok_` URLs). */
-publicRouter.get('/relay/:channelId/*', async (req, res, next) => {
+publicRouter.get('/relay/:channelId/*path', async (req, res, next) => {
   try {
     const channelId = Number(req.params.channelId);
     if (!isPlayableChannelId(channelId)) {
@@ -278,6 +279,25 @@ publicRouter.post('/register-user', async (req, res, next) => {
       // Lets the handset judge expiry on the server's clock, not its own.
       serverNowMs: Date.now(),
     });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/** Permanently delete this viewer account and its associated account/payment records.
+ *  Requires the handset secret currently bound to the account.
+ */
+publicRouter.post('/delete-account', async (req, res, next) => {
+  try {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const publicId = String(b.publicId ?? '').trim();
+    if (!isValidPublicUserId(publicId)) {
+      res.status(400).json({ ok: false, error: 'Invalid publicId' });
+      return;
+    }
+    const deleted = await deleteOwnedAccount(publicId, deviceTokenFromRequest(req));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, deleted });
   } catch (e) {
     next(e);
   }
