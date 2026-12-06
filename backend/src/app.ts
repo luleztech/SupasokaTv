@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
@@ -84,6 +85,77 @@ export function createApp(): express.Application {
       name: 'supasoka-api',
       docs: '/api/v1/health',
     });
+  });
+
+  app.get('/account-deletion', (_req, res) => {
+    const nonce = randomBytes(16).toString('base64');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader(
+      'Content-Security-Policy',
+      `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`,
+    );
+    res.type('html').send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Supasoka account deletion</title>
+  <style>
+    body{font:16px/1.5 system-ui,sans-serif;max-width:42rem;margin:3rem auto;padding:0 1rem;color:#172033}
+    label{display:block;margin:1rem 0 .25rem}input,button{box-sizing:border-box;font:inherit;padding:.7rem;width:100%}
+    button{margin-top:1rem;background:#155eef;color:white;border:0;border-radius:.4rem}
+    #status{margin-top:1rem}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Request Supasoka account deletion</h1>
+    <p>Use this form to request deletion without opening the app. Enter your Supasoka user ID from your profile and, if available, the phone number associated with the account so support can verify the request.</p>
+    <form id="request">
+      <label for="userId">Supasoka user ID</label>
+      <input id="userId" name="userId" required autocomplete="off" placeholder="User-xxxxx">
+      <label for="phone">Account phone number</label>
+      <input id="phone" name="phone" autocomplete="tel">
+      <button type="submit">Continue to deletion support</button>
+    </form>
+    <p id="status" role="status">Loading Supasoka support contact…</p>
+    <h2>What is deleted</h2>
+    <p>After the request is verified and completed, Supasoka deletes the account profile, device binding, and associated pending payment-intent records from its backend. Supasoka does not retain those account records after deletion. Payment providers may retain transaction records separately where required by their own legal or regulatory obligations.</p>
+    <p>You can also delete your account in the app under Profile → Futa Akaunti.</p>
+  </main>
+  <script nonce="${nonce}">
+    const form = document.getElementById('request');
+    const status = document.getElementById('status');
+    let supportNumber = '';
+    fetch('/api/v1/public/config', {headers: {Accept: 'application/json'}})
+      .then(response => {
+        if (!response.ok) throw new Error('Support contact unavailable');
+        return response.json();
+      })
+      .then(config => {
+        supportNumber = String(config.customerCareWhatsapp || '').replace(/\\D/g, '');
+        if (supportNumber.length < 8 || supportNumber.length > 15 || supportNumber === '212600000000') {
+          throw new Error('Support contact unavailable');
+        }
+        status.textContent = 'Your request will be sent to Supasoka support in WhatsApp.';
+      })
+      .catch(() => {
+        status.textContent = 'Supasoka support contact is temporarily unavailable. Please try again later.';
+        form.querySelector('button').disabled = true;
+      });
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (!supportNumber) return;
+      const userId = document.getElementById('userId').value.trim();
+      const phone = document.getElementById('phone').value.trim();
+      const message = 'I request deletion of my Supasoka account and associated data. User ID: '
+        + userId + (phone ? '. Account phone: ' + phone : '');
+      window.location.href = 'https://wa.me/' + supportNumber + '?text=' + encodeURIComponent(message);
+    });
+  </script>
+  <noscript><p>JavaScript must be enabled to submit a deletion request through this page.</p></noscript>
+</body>
+</html>`);
   });
 
   app.use('/api', apiRouter);
