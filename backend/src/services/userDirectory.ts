@@ -357,6 +357,44 @@ export async function deleteUserById(id: string): Promise<boolean> {
   return (res.rowCount ?? 0) > 0;
 }
 
+export async function deleteOwnedAccount(
+  id: string,
+  deviceToken: string,
+): Promise<boolean> {
+  const pool = getPool();
+  if (!pool) {
+    throw new HttpError(503, 'DATABASE_URL is not configured', 'NO_DATABASE');
+  }
+  const trimmed = id.trim();
+  if (!isValidPublicUserId(trimmed)) {
+    throw new HttpError(400, 'Invalid publicId', 'BAD_PUBLIC_ID');
+  }
+
+  const deviceState = await checkDevice(trimmed, deviceToken);
+  if (deviceState === 'mismatch') {
+    throw new HttpError(403, 'This account is owned by another device', 'DEVICE_MISMATCH');
+  }
+  if (deviceState === 'new') {
+    return false;
+  }
+
+  const { ensurePaymentIntentsTable } = await import('./paymentIntents.js');
+  await ensurePaymentIntentsTable();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`DELETE FROM payment_intents WHERE public_id = $1`, [trimmed]);
+    const res = await client.query(`DELETE FROM users WHERE id = $1`, [trimmed]);
+    await client.query('COMMIT');
+    return (res.rowCount ?? 0) > 0;
+  } catch (e) {
+    await client.query('ROLLBACK');
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
 export function isPremiumUntilActive(premiumUntilMs: number | null | undefined): premiumUntilMs is number {
   return premiumUntilMs != null && Number.isFinite(premiumUntilMs) && premiumUntilMs > Date.now();
 }

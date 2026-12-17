@@ -13,3 +13,16 @@ String adminFormatError(Object e) {
   }
   return s;
 }
+
+void adminShowSnack(String message) {
+  final messenger = adminScaffoldMessengerKey.currentState;
+  if (messenger == null) return;
+  messenger
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        content: Text(message),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+}

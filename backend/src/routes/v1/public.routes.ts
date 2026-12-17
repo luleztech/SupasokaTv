@@ -21,6 +21,7 @@ import {
   isPremiumUntilActive,
   ensurePublicUserRow,
   isValidPublicUserId,
+  deleteOwnedAccount,
 } from '../../services/userDirectory';
 import {
   checkDevice,
@@ -59,6 +60,12 @@ import {
   isAuraxConfigured,
   verifyAuraxWebhookHmac,
 } from '../../services/auraxPay';
+import {
+  assertEligibleForDiscountOffer,
+  claimFreeOfferForUser,
+  getActiveOfferForUser,
+  offerPlanId,
+} from '../../services/promotionalOffers';
 
 export const publicRouter = Router();
 
@@ -219,7 +226,7 @@ publicRouter.get('/channels/:channelId/play.m3u8', async (req, res, next) => {
 });
 
 /** Proxies token-bound CDN manifests/segments (Azam/Nagra `tok_` URLs). */
-publicRouter.get('/relay/:channelId/*', async (req, res, next) => {
+publicRouter.get('/relay/:channelId/*path', async (req, res, next) => {
   try {
     const channelId = Number(req.params.channelId);
     if (!isPlayableChannelId(channelId)) {
@@ -278,6 +285,25 @@ publicRouter.post('/register-user', async (req, res, next) => {
       // Lets the handset judge expiry on the server's clock, not its own.
       serverNowMs: Date.now(),
     });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/** Permanently delete this viewer account and its associated account/payment records.
+ *  Requires the handset secret currently bound to the account.
+ */
+publicRouter.post('/delete-account', async (req, res, next) => {
+  try {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const publicId = String(b.publicId ?? '').trim();
+    if (!isValidPublicUserId(publicId)) {
+      res.status(400).json({ ok: false, error: 'Invalid publicId' });
+      return;
+    }
+    const deleted = await deleteOwnedAccount(publicId, deviceTokenFromRequest(req));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, deleted });
   } catch (e) {
     next(e);
   }
@@ -721,6 +747,69 @@ publicRouter.post('/aurax/webhook', async (req, res, next) => {
       received: true,
       activated: act.activated,
       premiumUntilMs: act.premiumUntilMs ?? null,
+    });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/** Live active promotional offer for free & expired users (null for active premium users). */
+publicRouter.get('/offers/active', async (req, res, next) => {
+  try {
+    const publicId = String(req.query.publicId ?? req.query.userId ?? '').trim();
+    const out = await getActiveOfferForUser(publicId);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.json({ ok: true, ...out });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/** Instant claim for a totally-free promotional offer (free & expired users only). */
+publicRouter.post('/offers/:id/claim', async (req, res, next) => {
+  try {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const publicId = String(b.publicId ?? b.userId ?? '').trim();
+    const phone = String(b.phone ?? '').trim();
+    const out = await claimFreeOfferForUser({
+      offerId: String(req.params.id ?? ''),
+      publicId,
+      phone,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, ...out });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/** Starts mobile-money checkout for a discounted promotional offer. */
+publicRouter.post('/offers/:id/checkout', async (req, res, next) => {
+  try {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const publicId = String(b.publicId ?? b.userId ?? '').trim();
+    const phone = String(b.phone ?? '').trim();
+    const forceNew = b.forceNew === true;
+    const offer = await assertEligibleForDiscountOffer({
+      offerId: String(req.params.id ?? ''),
+      publicId,
+    });
+    const out = await startUnifiedPayment({
+      publicId,
+      planId: offerPlanId(offer.id),
+      amountTzs: offer.discountPriceTzs,
+      phone,
+      buyerName: String(b.buyer_name ?? b.buyerName ?? publicId).trim() || 'Mteja',
+      buyerEmail: String(b.buyer_email ?? b.buyerEmail ?? `${publicId}@supasoka.app`).trim(),
+      forceNew,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ...startPaymentSuccessJson(out),
+      offer,
+      serverNowMs: Date.now(),
     });
   } catch (e) {
     next(e);

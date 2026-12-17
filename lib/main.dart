@@ -12,11 +12,15 @@ import 'package:supasoka/screens/capture_guard_screen.dart';
 import 'package:supasoka/services/content_store.dart';
 import 'package:supasoka/services/ipv4_http.dart';
 import 'package:supasoka/services/push_notification_service.dart';
+import 'package:supasoka/services/radio_catalog_service.dart';
+import 'package:supasoka/services/radio_player_controller.dart';
 import 'package:supasoka/services/user_identity.dart';
 import 'package:supasoka/services/premium_recovery.dart';
+import 'package:supasoka/services/promotional_offer_service.dart';
 import 'package:supasoka/services/subscription_store.dart';
 import 'package:supasoka/theme/app_theme.dart';
 import 'package:supasoka/theme/brand_palette.dart';
+import 'package:supasoka/widgets/promotional_offer_dialog.dart';
 import 'package:supasoka/widgets/supasoka_loader.dart';
 
 /// Hides the Material scrollbar thumb (Common on web/desktop; keeps scrolling unchanged).
@@ -128,6 +132,14 @@ class SupasokaApp extends StatelessWidget {
         ChangeNotifierProvider.value(value: themeController),
         ChangeNotifierProvider.value(value: contentStore),
         ChangeNotifierProvider(create: (_) => AppNav()),
+        ChangeNotifierProvider(
+          create: (_) => RadioCatalogStore()..ensureLoaded(),
+        ),
+        ChangeNotifierProxyProvider<RadioCatalogStore, RadioPlayerController>(
+          create: (_) => RadioPlayerController(),
+          update: (_, catalog, player) =>
+              (player ?? RadioPlayerController())..attachCatalog(catalog),
+        ),
       ],
       child: Consumer<ThemeController>(
         builder: (context, tc, _) {
@@ -187,6 +199,8 @@ class _RootNavigator extends StatefulWidget {
 class _RootNavigatorState extends State<_RootNavigator> with WidgetsBindingObserver {
   bool _loaded = false;
   bool _notifPromptChecked = false;
+  bool _initialOfferChecked = false;
+  bool _offerDialogOpen = false;
   Timer? _premiumSyncTimer;
 
   @override
@@ -260,7 +274,34 @@ class _RootNavigatorState extends State<_RootNavigator> with WidgetsBindingObser
         }),
       );
       unawaited(_syncPremiumAndTopics(force: true));
+      unawaited(
+        _maybeShowPromotionalOffer(delay: const Duration(milliseconds: 700)),
+      );
     });
+  }
+
+  Future<void> _maybeShowPromotionalOffer({
+    Duration delay = Duration.zero,
+  }) async {
+    if (delay > Duration.zero) {
+      await Future<void>.delayed(delay);
+    }
+    if (!mounted || !_loaded || _offerDialogOpen) return;
+    if (context.read<ContentStore>().updateRequired) return;
+    if (SubscriptionStore.isPremiumActiveLocal()) return;
+
+    final snap = await PromotionalOfferService.fetchActiveOffer();
+    if (!mounted || !_loaded || _offerDialogOpen) return;
+    if (context.read<ContentStore>().updateRequired) return;
+    if (SubscriptionStore.isPremiumActiveLocal()) return;
+    if (snap == null || !snap.eligible || snap.offer == null) return;
+
+    _offerDialogOpen = true;
+    try {
+      await showPromotionalOfferPopup(context, initialSnapshot: snap);
+    } finally {
+      _offerDialogOpen = false;
+    }
   }
 
   Future<void> _syncPremiumAndTopics({bool force = false}) async {
@@ -296,6 +337,14 @@ class _RootNavigatorState extends State<_RootNavigator> with WidgetsBindingObser
     if (!_notifPromptChecked) {
       _notifPromptChecked = true;
       WidgetsBinding.instance.addPostFrameCallback((_) => _maybeAskNotificationPermission());
+    }
+    if (!_initialOfferChecked) {
+      _initialOfferChecked = true;
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => unawaited(
+          _maybeShowPromotionalOffer(delay: const Duration(milliseconds: 550)),
+        ),
+      );
     }
     return const MainShell();
   }

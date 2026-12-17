@@ -1,12 +1,11 @@
 import 'dart:async';
-import 'dart:ui' as ui;
-
 import 'package:flutter/material.dart';
 import 'package:ionicons/ionicons.dart';
 import 'package:provider/provider.dart';
 import 'package:supasoka/screens/home_screen.dart';
 import 'package:supasoka/screens/payment_screen.dart';
 import 'package:supasoka/screens/profile_screen.dart';
+import 'package:supasoka/screens/radio_screen.dart';
 import 'package:supasoka/screens/search_screen.dart';
 import 'package:supasoka/services/content_store.dart';
 import 'package:supasoka/services/subscription_store.dart';
@@ -14,6 +13,7 @@ import 'package:supasoka/theme/app_theme.dart';
 import 'package:supasoka/theme/app_typography.dart';
 import 'package:supasoka/theme/brand_palette.dart';
 import 'package:supasoka/widgets/internet_required_card.dart';
+import 'package:supasoka/widgets/radio_mini_player.dart';
 import 'package:supasoka/widgets/supasoka_loader.dart';
 
 /// Fast `/config-meta` poll + full fetch only when the server sync cursor changes (admin updates).
@@ -79,6 +79,7 @@ class _MainShellState extends State<MainShell> {
                   index: nav.currentTab,
                   children: const [
                     HomeScreen(key: ValueKey('home_tab')),
+                    RadioScreen(key: ValueKey('radio_tab')),
                     SearchScreen(key: ValueKey('search_tab')),
                     PaymentScreen(
                       key: ValueKey('unlock_tab'),
@@ -92,10 +93,16 @@ class _MainShellState extends State<MainShell> {
           ),
           bottomNavigationBar: MediaQuery.viewInsetsOf(context).bottom > 0
               ? null
-              : _BottomNav(
-                  currentTab: nav.currentTab,
-                  bottomInset: bottom,
-                  onTap: (i) => _onTabTap(context, i),
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const RadioMiniPlayer(),
+                    _BottomNav(
+                      currentTab: nav.currentTab,
+                      bottomInset: bottom,
+                      onTap: (i) => _onTabTap(context, i),
+                    ),
+                  ],
                 ),
         ),
         if (context.watch<ContentStore>().connectionBlocked)
@@ -125,6 +132,8 @@ class _MainShellState extends State<MainShell> {
   void _onTabTap(BuildContext context, int i) {
     final changed = context.read<AppNav>().setTab(i);
     if (!changed) return;
+    // Radio tab is 100% free and opens immediately from the bundled Tanzania catalog.
+    if (i == AppTab.radio) return;
     final store = context.read<ContentStore>();
     // Every tab opens with the splash loader while content (and, for the
     // account/unlock tabs, premium status) is really re-fetched.
@@ -149,13 +158,15 @@ class _NavDef {
 
 const _navItems = <_NavDef>[
   _NavDef(AppTab.home, 'Nyumbani', Ionicons.home_outline, Ionicons.home),
+  _NavDef(AppTab.radio, 'Redio', Ionicons.radio_outline, Ionicons.radio),
   _NavDef(AppTab.search, 'Tafuta', Ionicons.search_outline, Ionicons.search),
   _NavDef(AppTab.unlock, 'Fungua', Ionicons.key_outline, Ionicons.key),
   _NavDef(AppTab.profile, 'Akaunti', Ionicons.person_outline, Ionicons.person),
 ];
 
-/// Floating glass bar: four equal tabs with an orange pill that slides to the
-/// selected one. The selected tab lifts its icon and shows its label.
+/// Flat, solid bottom bar: edge to edge, no rounding, no gradient. It runs down
+/// to the very bottom of the screen (behind the system gesture area); the
+/// selected tab gets an accent line on top and an accent icon + label.
 class _BottomNav extends StatelessWidget {
   const _BottomNav({
     required this.currentTab,
@@ -167,106 +178,32 @@ class _BottomNav extends StatelessWidget {
   final double bottomInset;
   final ValueChanged<int> onTap;
 
-  static const double _height = 66;
-  static const double _pad = 6;
+  static const double _height = 60;
+  static const Color _background = Color(0xFF0C1424);
 
   @override
   Widget build(BuildContext context) {
-    var index = _navItems.indexWhere((e) => e.tab == currentTab);
-    if (index < 0) index = 0;
-    final count = _navItems.length;
-
-    return Padding(
-      padding: EdgeInsets.fromLTRB(18, 0, 18, bottomInset + 2),
-      child: SizedBox(
-        height: _height,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(26),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.55),
-                blurRadius: 30,
-                offset: const Offset(0, 12),
-              ),
-              BoxShadow(
-                color: BrandPalette.orangeRed.withValues(alpha: 0.10),
-                blurRadius: 24,
-                spreadRadius: -4,
-              ),
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(26),
-            child: BackdropFilter(
-              filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: const Color(0xFF0C1424).withValues(alpha: 0.88),
-                  borderRadius: BorderRadius.circular(26),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.09),
-                  ),
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.white.withValues(alpha: 0.06),
-                      Colors.white.withValues(alpha: 0.0),
-                    ],
-                  ),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(_pad),
-                  child: LayoutBuilder(
-                    builder: (context, c) {
-                      final slotW = c.maxWidth / count;
-                      return Stack(
-                        children: [
-                          AnimatedPositioned(
-                            duration: const Duration(milliseconds: 340),
-                            curve: Curves.easeOutBack,
-                            left: slotW * index,
-                            top: 0,
-                            bottom: 0,
-                            width: slotW,
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(21),
-                                gradient: BrandPalette.orangeGradient,
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: BrandPalette.orangeRed.withValues(
-                                      alpha: 0.45,
-                                    ),
-                                    blurRadius: 16,
-                                    offset: const Offset(0, 5),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          Row(
-                            children: [
-                              for (final item in _navItems)
-                                Expanded(
-                                  child: _NavButton(
-                                    item: item,
-                                    selected: item.tab == currentTab,
-                                    onTap: () => onTap(item.tab),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ],
-                      );
-                    },
-                  ),
-                ),
+    return Container(
+      width: double.infinity,
+      height: _height + bottomInset,
+      padding: EdgeInsets.only(bottom: bottomInset),
+      decoration: BoxDecoration(
+        color: _background,
+        border: Border(
+          top: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+        ),
+      ),
+      child: Row(
+        children: [
+          for (final item in _navItems)
+            Expanded(
+              child: _NavButton(
+                item: item,
+                selected: item.tab == currentTab,
+                onTap: () => onTap(item.tab),
               ),
             ),
-          ),
-        ),
+        ],
       ),
     );
   }
@@ -284,6 +221,7 @@ class _NavButton extends StatelessWidget {
   final VoidCallback onTap;
 
   static const _muted = Color(0xFF7C8AA0);
+  static const _active = BrandPalette.orangeRed;
 
   @override
   Widget build(BuildContext context) {
@@ -295,41 +233,55 @@ class _NavButton extends StatelessWidget {
         color: Colors.transparent,
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(21),
-          splashColor: Colors.white.withValues(alpha: 0.08),
+          splashColor: Colors.white.withValues(alpha: 0.06),
           highlightColor: Colors.transparent,
-          child: Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                AnimatedScale(
-                  scale: selected ? 1.12 : 1,
-                  duration: const Duration(milliseconds: 260),
-                  curve: Curves.easeOutBack,
-                  child: Icon(
-                    selected ? item.activeIcon : item.icon,
-                    size: 22,
-                    color: selected ? Colors.white : _muted,
-                  ),
+          child: Stack(
+            children: [
+              if (selected)
+                const Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: SizedBox(height: 3, child: ColoredBox(color: _active)),
                 ),
-                const SizedBox(height: 4),
-                AnimatedDefaultTextStyle(
-                  duration: const Duration(milliseconds: 220),
-                  style:
-                      inter(
-                        10.5,
-                        weight: selected ? FontWeight.w800 : FontWeight.w600,
-                      ).copyWith(
-                        color: selected ? Colors.white : _muted,
-                        height: 1,
-                        letterSpacing: 0.2,
-                      ),
-                  child: Text(item.label, maxLines: 1),
-                ),
-              ],
-            ),
+              Positioned.fill(child: _content()),
+            ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _content() {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AnimatedScale(
+            scale: selected ? 1.12 : 1,
+            duration: const Duration(milliseconds: 260),
+            curve: Curves.easeOutBack,
+            child: Icon(
+              selected ? item.activeIcon : item.icon,
+              size: 22,
+              color: selected ? _active : _muted,
+            ),
+          ),
+          const SizedBox(height: 4),
+          AnimatedDefaultTextStyle(
+            duration: const Duration(milliseconds: 220),
+            style:
+                inter(
+                  10.5,
+                  weight: selected ? FontWeight.w800 : FontWeight.w600,
+                ).copyWith(
+                  color: selected ? _active : _muted,
+                  height: 1,
+                  letterSpacing: 0.2,
+                ),
+            child: Text(item.label, maxLines: 1),
+          ),
+        ],
       ),
     );
   }

@@ -9,6 +9,7 @@ import 'screens/channels_screen.dart';
 import 'screens/dashboard_screen.dart';
 import 'screens/live_matches_screen.dart';
 import 'screens/notifications_screen.dart';
+import 'screens/offers_screen.dart';
 import 'screens/payments_screen.dart';
 import 'screens/pricing_screen.dart';
 import 'screens/settings_screen.dart';
@@ -41,6 +42,7 @@ class _AdminShellState extends State<AdminShell> {
     _Nav(Icons.tv_outlined, Icons.tv_rounded, 'Channels'),
     _Nav(Icons.view_carousel_outlined, Icons.view_carousel_rounded, 'Carousel'),
     _Nav(Icons.payments_outlined, Icons.payments_rounded, 'Pricing'),
+    _Nav(Icons.local_offer_outlined, Icons.local_offer_rounded, 'Ofa'),
     _Nav(Icons.group_outlined, Icons.group_rounded, 'Users'),
     _Nav(Icons.sports_soccer_outlined, Icons.sports_soccer_rounded, 'Live'),
     _Nav(Icons.notifications_outlined, Icons.notifications_rounded, 'Push'),
@@ -88,6 +90,7 @@ class _AdminShellState extends State<AdminShell> {
       const ChannelsScreen(),
       const CarouselScreen(),
       const PricingScreen(),
+      const OffersScreen(),
       const UsersScreen(),
       const LiveMatchesScreen(),
       const NotificationsScreen(),

@@ -165,6 +165,14 @@ export async function planPriceTzs(planId: string): Promise<number | null> {
   const pool = getPool();
   const id = String(planId ?? '').trim();
   if (!pool || !id) return null;
+  if (id.startsWith('offer:')) {
+    const offerId = id.slice('offer:'.length).trim();
+    if (!offerId) return null;
+    const { getOfferById } = await import('./promotionalOffers.js');
+    const offer = await getOfferById(offerId);
+    if (!offer || offer.offerType !== 'discount') return null;
+    return offer.discountPriceTzs;
+  }
   const res = await pool.query<{ amount: string }>(`SELECT amount FROM malipo_plans WHERE id = $1`, [id]);
   const row = res.rows[0];
   if (!row) return null;
@@ -173,6 +181,16 @@ export async function planPriceTzs(planId: string): Promise<number | null> {
 
 async function resolvePlanDurationMs(pool: Pool, planId: string): Promise<number> {
   const trimmed = planId.trim();
+  if (trimmed.startsWith('offer:')) {
+    const offerId = trimmed.slice('offer:'.length).trim();
+    if (offerId) {
+      const { getOfferById } = await import('./promotionalOffers.js');
+      const offer = await getOfferById(offerId);
+      if (offer) {
+        return Math.max(1, offer.grantDurationMinutes) * 60_000;
+      }
+    }
+  }
 
   const res = await pool.query<MalipoPlanRow>(
     `SELECT id, period, label, amount, price_lines FROM malipo_plans WHERE id = $1`,

@@ -9,6 +9,7 @@ import '../admin_messenger.dart' show adminFormatError, adminScaffoldMessengerKe
 import '../config/admin_api_config.dart';
 import '../models/app_config.dart';
 import '../models/payment_txn.dart';
+import '../models/promotional_offer.dart';
 
 const _prefsKey = 'supaadmin_app_config_v2';
 const _prefsKeyLegacy = 'supaadmin_app_config_v1';
@@ -107,6 +108,10 @@ class AdminStore extends ChangeNotifier {
   bool? _loadingPaymentProvider;
   bool? _savingPaymentProvider;
 
+  List<PromotionalOffer> _offers = const [];
+  bool _loadingOffers = false;
+  int _offersServerClockOffsetMs = 0;
+
   AppConfig get config => _config;
 
   String? get lastSyncError => _lastSyncError;
@@ -136,6 +141,14 @@ class AdminStore extends ChangeNotifier {
   bool get savingPaymentProvider => _savingPaymentProvider ?? false;
   bool get paymentProviderApiReady => _paymentProviderApiReady ?? false;
   String? get paymentProviderStatusHint => _paymentProviderStatusHint;
+
+  List<PromotionalOffer> get offers => _offers;
+  bool get loadingOffers => _loadingOffers;
+  int get offersServerClockOffsetMs => _offersServerClockOffsetMs;
+  int get activeOffersCount {
+    final now = DateTime.now().millisecondsSinceEpoch + _offersServerClockOffsetMs;
+    return _offers.where((o) => o.isActive && o.expiresAtMs > now).length;
+  }
 
   static bool _jsonBool(dynamic v) => v == true || v == 'true' || v == 1;
 
@@ -1698,6 +1711,124 @@ class AdminStore extends ChangeNotifier {
     final count = revoked is int ? revoked : int.tryParse('$revoked') ?? 0;
     await refreshUsersFromServer();
     return count;
+  }
+
+  Future<void> refreshOffers({bool silent = false}) async {
+    if (!hasAdminSession) return;
+    if (!silent) {
+      _loadingOffers = true;
+      notifyListeners();
+    }
+    try {
+      final uri = Uri.parse('$resolvedApiBaseUrl/api/v1/admin/offers');
+      final res = await http
+          .get(uri, headers: {..._authHeaders(), 'Cache-Control': 'no-cache'})
+          .timeout(const Duration(seconds: 20));
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        if (!silent) _snack('Imeshindwa kupakia ofa (HTTP ${res.statusCode})');
+        return;
+      }
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map) {
+        final serverNow = (decoded['serverNowMs'] as num?)?.toInt();
+        if (serverNow != null && serverNow > 0) {
+          _offersServerClockOffsetMs =
+              serverNow - DateTime.now().millisecondsSinceEpoch;
+        }
+        final raw = decoded['offers'];
+        if (raw is List) {
+          _offers = raw
+              .whereType<Map>()
+              .map((m) => PromotionalOffer.fromJson(Map<String, dynamic>.from(m)))
+              .toList(growable: false);
+        }
+      }
+    } catch (e) {
+      if (!silent) _snack(adminFormatError(e));
+    } finally {
+      _loadingOffers = false;
+      notifyListeners();
+    }
+  }
+
+  Future<PromotionalOffer> createOffer({
+    required String title,
+    String subtitle = '',
+    required String offerType,
+    int discountPriceTzs = 0,
+    int originalPriceTzs = 0,
+    required int grantDurationMinutes,
+    required int offerExpiresInMinutes,
+    required int maxClaims,
+    required String solidColor,
+    bool notifyUsers = false,
+  }) async {
+    if (!hasAdminSession) {
+      throw Exception('Not logged in. Please login again.');
+    }
+    final uri = Uri.parse('$resolvedApiBaseUrl/api/v1/admin/offers');
+    final res = await http
+        .post(
+          uri,
+          headers: _authHeaders(contentType: 'application/json'),
+          body: jsonEncode(<String, dynamic>{
+            'title': title,
+            'subtitle': subtitle,
+            'offerType': offerType,
+            'discountPriceTzs': discountPriceTzs,
+            'originalPriceTzs': originalPriceTzs,
+            'grantDurationMinutes': grantDurationMinutes,
+            'offerExpiresInMinutes': offerExpiresInMinutes,
+            'maxClaims': maxClaims,
+            'solidColor': solidColor,
+            'replaceActive': true,
+            'notifyUsers': notifyUsers,
+          }),
+        )
+        .timeout(const Duration(seconds: 30));
+    final decoded = jsonDecode(res.body);
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      final err = decoded is Map ? decoded['error'] : null;
+      throw Exception(err?.toString() ?? 'HTTP ${res.statusCode}');
+    }
+    final offerMap = decoded is Map && decoded['offer'] is Map
+        ? Map<String, dynamic>.from(decoded['offer'] as Map)
+        : <String, dynamic>{};
+    final created = PromotionalOffer.fromJson(offerMap);
+    await refreshOffers(silent: true);
+    return created;
+  }
+
+  Future<void> closeOffer(String offerId) async {
+    if (!hasAdminSession) {
+      throw Exception('Not logged in. Please login again.');
+    }
+    final uri = Uri.parse(
+      '$resolvedApiBaseUrl/api/v1/admin/offers/${Uri.encodeComponent(offerId)}/close',
+    );
+    final res = await http
+        .post(uri, headers: _authHeaders(contentType: 'application/json'))
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw Exception('HTTP ${res.statusCode}');
+    }
+    await refreshOffers(silent: true);
+  }
+
+  Future<void> deleteOffer(String offerId) async {
+    if (!hasAdminSession) {
+      throw Exception('Not logged in. Please login again.');
+    }
+    final uri = Uri.parse(
+      '$resolvedApiBaseUrl/api/v1/admin/offers/${Uri.encodeComponent(offerId)}',
+    );
+    final res = await http
+        .delete(uri, headers: _authHeaders())
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw Exception('HTTP ${res.statusCode}');
+    }
+    await refreshOffers(silent: true);
   }
 }
 

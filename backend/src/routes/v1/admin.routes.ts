@@ -42,6 +42,12 @@ import {
   rejectAdminPayment,
   type AdminPaymentFilter,
 } from '../../services/adminPayments';
+import {
+  closeAdminOffer,
+  createAdminOffer,
+  deleteAdminOffer,
+  listAdminOffers,
+} from '../../services/promotionalOffers';
 
 export const adminRouter = Router();
 
@@ -632,5 +638,63 @@ adminRouter.post('/notify-expired-batch', requireAdmin, async (req, res, next) =
       return;
     }
     next(new HttpError(502, `Batch push failed: ${msg}`, 'PUSH_BATCH_FAILED'));
+  }
+});
+
+/** List all promotional offers with live claim counts and server clock. */
+adminRouter.get('/offers', requireAdmin, async (_req, res, next) => {
+  try {
+    const out = await listAdminOffers();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, ...out });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/** Create a new promotional offer targeted strictly to free & expired users. */
+adminRouter.post('/offers', requireAdmin, async (req, res, next) => {
+  try {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const out = await createAdminOffer({
+      title: String(b.title ?? ''),
+      subtitle: String(b.subtitle ?? ''),
+      offerType: String(b.offerType ?? b.offer_type ?? 'free') === 'discount' ? 'discount' : 'free',
+      discountPriceTzs: Number(b.discountPriceTzs ?? b.discount_price_tzs ?? 0),
+      originalPriceTzs: Number(b.originalPriceTzs ?? b.original_price_tzs ?? 0),
+      grantDurationMinutes: Number(b.grantDurationMinutes ?? b.grant_duration_minutes ?? 1440),
+      offerExpiresInMinutes: Number(b.offerExpiresInMinutes ?? b.offer_expires_in_minutes ?? 1440),
+      maxClaims: Number(b.maxClaims ?? b.max_claims ?? 50),
+      solidColor: String(b.solidColor ?? b.solid_color ?? '#E63900'),
+      replaceActive: b.replaceActive !== false,
+      notifyUsers: b.notifyUsers === true,
+    });
+    res.status(201).json({ ok: true, ...out });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/** Close an active promotional offer immediately. */
+adminRouter.post('/offers/:id/close', requireAdmin, async (req, res, next) => {
+  try {
+    const offer = await closeAdminOffer(String(req.params.id ?? ''));
+    if (!offer) {
+      res.status(404).json({ ok: false, error: 'Offer not found' });
+      return;
+    }
+    res.json({ ok: true, offer, serverNowMs: Date.now() });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/** Delete a promotional offer. */
+adminRouter.delete('/offers/:id', requireAdmin, async (req, res, next) => {
+  try {
+    const deleted = await deleteAdminOffer(String(req.params.id ?? ''));
+    res.json({ ok: true, deleted });
+  } catch (e) {
+    next(e);
   }
 });

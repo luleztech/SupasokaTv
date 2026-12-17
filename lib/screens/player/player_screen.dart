@@ -12,6 +12,7 @@ import 'package:supasoka/screens/payment_screen.dart';
 import 'package:supasoka/screens/player/player_theme.dart';
 import 'package:supasoka/services/content_store.dart';
 import 'package:supasoka/services/playback_service.dart';
+import 'package:supasoka/services/radio_player_controller.dart';
 import 'package:supasoka/services/subscription_store.dart';
 import 'package:supasoka/widgets/channel_card.dart' show categoryPillLabel;
 import 'package:supasoka/widgets/player/native_stream_player.dart';
@@ -23,6 +24,16 @@ final ValueNotifier<PlaybackSource?> nowPlayingSource =
     ValueNotifier<PlaybackSource?>(null);
 
 int _activePlaybackRequestId = 0;
+
+String _fitCssValue(String mode) {
+  return switch (mode) {
+    'Full' => 'cover',
+    'Fit' => 'contain',
+    'Contain' => 'scale-down',
+    'Stretched' => 'fill',
+    _ => 'contain',
+  };
+}
 
 void _openPayment(BuildContext context) {
   Navigator.of(
@@ -75,6 +86,11 @@ Future<void> openChannelPlaybackForChannel(
     _openPayment(context);
     return;
   }
+
+  // Pause active radio stream cleanly before starting TV playback.
+  try {
+    unawaited(context.read<RadioPlayerController>().pauseForExternalPlayback());
+  } catch (_) {}
 
   final requestId = ++_activePlaybackRequestId;
   final session = peekCachedPlayback(channel.id);
@@ -202,21 +218,21 @@ class _PlayerScreenState extends State<PlayerScreen>
   double _position = 0;
   double _duration = 0;
   String _lang = 'sw';
-  String _quality = '360p';
+  String _quality = '480p';
   List<String> _languages = const ['sw', 'en'];
-  List<String> _qualities = const ['360p', '480p', '720p', '1080p', 'Auto'];
+  List<String> _qualities = _defaultQualities;
   String? _playerError;
   int _reloadToken = 0;
   bool _humanCheck = false;
   bool _isExiting = false;
-  String _fitMode = 'kamili';
+  String _fitMode = 'Fit';
   bool _defaultsApplied = false;
   bool _isLocked = false;
   bool _isMuted = false;
   double _playbackSpeed = 1.0;
   double _zoomLevel = 1.0;
   bool _isFullscreen = false;
-  bool _isPortrait = true;
+  bool _isPortrait = false;
   DateTime _lastPosUi = DateTime.fromMillisecondsSinceEpoch(0);
   final _streamController = WebStreamController();
   Timer? _hideTimer;
@@ -232,10 +248,14 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   static const _defaultLanguages = <String>['sw', 'en'];
   static const _defaultQualities = <String>[
+    '144p',
+    '240p',
     '360p',
     '480p',
     '720p',
     '1080p',
+    '1440p',
+    '2160p',
     'Auto',
   ];
 
@@ -264,6 +284,16 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
   }
 
+  Future<void> _enterLandscapeMode() {
+    return _runOrientation(() async {
+      await SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    });
+  }
+
   Future<void> _toggleOrientation() async {
     final nextIsPortrait = !_isPortrait;
     setState(() => _isPortrait = nextIsPortrait);
@@ -287,7 +317,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    unawaited(_restorePortraitMode());
+    unawaited(_enterLandscapeMode());
     _scheduleHide();
     _startBuffer();
   }
@@ -328,11 +358,12 @@ class _PlayerScreenState extends State<PlayerScreen>
       _position = 0;
       _duration = 0;
       _lang = 'sw';
-      _quality = '360p';
+      _quality = '480p';
+      _playbackSpeed = 1.0;
       _qualities = _defaultQualities;
       _languages = _defaultLanguages;
       _playerError = null;
-      _fitMode = 'kamili';
+      _fitMode = 'Fit';
       _reloadToken++;
     });
   }
@@ -351,9 +382,12 @@ class _PlayerScreenState extends State<PlayerScreen>
   Future<void> _applySmartDefaults() async {
     if (_defaultsApplied) return;
     _defaultsApplied = true;
-    _quality = '360p';
-    await _streamController.setQuality('360p');
+    final actualQuality = await _streamController.setQuality('480p');
+    if (actualQuality != null && mounted) {
+      setState(() => _quality = actualQuality);
+    }
     await _streamController.setLanguage('sw');
+    await _streamController.setFit(_fitMode);
   }
 
   void _scheduleHide() {
@@ -523,15 +557,30 @@ class _PlayerScreenState extends State<PlayerScreen>
     _hideTimer?.cancel();
     final picked = await QualityPickerSheet.show(
       context,
-      qualities: _qualities.isEmpty ? _defaultQualities : _qualities,
+      qualities: _qualities,
       selected: _quality,
     );
     if (!mounted) return;
     if (picked != null && picked != _quality) {
-      setState(() => _quality = picked);
-      await _streamController.setQuality(picked);
-      if (mounted) _scheduleHide();
+      final actualQuality = await _streamController.setQuality(picked);
+      if (!mounted) return;
+      if (actualQuality != null) {
+        setState(() => _quality = actualQuality);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Ubora huu haupatikani kwenye stream hii.'),
+          ),
+        );
+      }
     }
+    _scheduleHide();
+  }
+
+  void _cycleFitMode() {
+    const modes = ['Full', 'Fit', 'Contain', 'Stretched'];
+    final currentIndex = modes.indexOf(_fitMode);
+    _setFit(modes[(currentIndex + 1) % modes.length]);
     _scheduleHide();
   }
 
@@ -595,6 +644,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                           ),
                           source: src,
                           controller: _streamController,
+                          fitMode: _fitMode,
                           onState: _onPlaybackState,
                           onQualities: _onQualities,
                           onLanguages: _onLanguages,
@@ -662,12 +712,47 @@ class _PlayerScreenState extends State<PlayerScreen>
                                 _toggleOrientation,
                               ),
                               const SizedBox(width: 8),
+                              _circleBtn(
+                                _isFullscreen
+                                    ? Icons.fullscreen_exit_rounded
+                                    : Icons.fullscreen_rounded,
+                                _toggleFullscreen,
+                              ),
+                              const SizedBox(width: 8),
                               _circleBtn(Icons.refresh_rounded, () {
                                 setState(() => _reloadToken++);
                                 _startBuffer();
                               }),
                             ],
                           ),
+                        ),
+                      ),
+                    ),
+                  if (_controls && !_humanCheck && _playerError == null)
+                    Positioned(
+                      right: 12,
+                      bottom: 56,
+                      child: SafeArea(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _tool(
+                              Icons.high_quality_rounded,
+                              'Ubora · $_quality',
+                              _openQualityPicker,
+                              accent: true,
+                            ),
+                            _tool(
+                              Icons.fit_screen_rounded,
+                              _fitMode,
+                              _cycleFitMode,
+                            ),
+                            _tool(
+                              Icons.speed_rounded,
+                              '${_playbackSpeed}x',
+                              _toggleSpeed,
+                            ),
+                          ],
                         ),
                       ),
                     ),
@@ -842,9 +927,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     final idx = levels.indexOf(_zoomLevel);
     final next = levels[(idx + 1) % levels.length];
     setState(() => _zoomLevel = next);
-    final fit = next > 1.0
-        ? 'cover'
-        : (_fitMode == 'tanua' ? 'fill' : 'contain');
+    final fit = next > 1.0 ? 'cover' : _fitCssValue(_fitMode);
     _streamController.setZoom(next, fit);
     _scheduleHide();
   }
@@ -971,7 +1054,10 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   void _setFit(String mode) {
-    if (_fitMode == mode) return;
+    if (_fitMode == mode ||
+        !const ['Full', 'Fit', 'Contain', 'Stretched'].contains(mode)) {
+      return;
+    }
     setState(() => _fitMode = mode);
     unawaited(_streamController.setFit(mode));
   }
@@ -1366,11 +1452,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                     'Ubora · $_quality',
                     _openQualityPicker,
                   ),
-                  _tool(
-                    Icons.fit_screen_rounded,
-                    _fitMode == 'tanua' ? 'Tanua' : 'Kamili',
-                    () => _setFit(_fitMode == 'tanua' ? 'kamili' : 'tanua'),
-                  ),
+                  _tool(Icons.fit_screen_rounded, _fitMode, _cycleFitMode),
                   _tool(
                     Icons.live_tv_rounded,
                     src.isChannel ? 'Badili Kituo' : 'Vituo',
@@ -2066,7 +2148,7 @@ class LanguagePickerSheet extends StatelessWidget {
   }
 }
 
-/// Stream quality picker — values come from the loaded manifest.
+/// Stream quality choices are resolved to renditions exposed by the stream.
 class QualityPickerSheet extends StatelessWidget {
   final List<String> qualities;
   final String selected;
@@ -2130,7 +2212,7 @@ class QualityPickerSheet extends StatelessWidget {
                   Text('Badili Ubora', style: PlayerTheme.heading(19)),
                   const SizedBox(height: 4),
                   Text(
-                    '360p ndiyo chaguo-msingi. Inacheza bila kuruka ubora. Badilisha tu ukitaka.',
+                    '480p ndiyo chaguo-msingi. Chagua ubora wa chini kupunguza buffering, au wa juu kwa picha kali zaidi. Baadhi ya viwango hutegemea stream.',
                     style: PlayerTheme.body(
                       12,
                       color: PlayerColors.textHint,
@@ -2140,7 +2222,7 @@ class QualityPickerSheet extends StatelessWidget {
                   const SizedBox(height: 16),
                   ...qualities.map((q) {
                     final active = q == selected;
-                    final isDefault = q == '360p';
+                    final isDefault = q == '480p';
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 10),
                       child: Material(

@@ -967,6 +967,20 @@ async function writePremiumForOrder(
   // The account the window was actually written to (the directory may have settled on
   // the id that already owns this number).
   const grantedTo = activated.publicId || identity.publicId;
+  // If this order fulfilled a promotional discount offer, record the claim & auto-close when full.
+  if (identity.planId.startsWith('offer:')) {
+    const offerId = identity.planId.slice('offer:'.length).trim();
+    if (offerId) {
+      const { recordPaidOfferClaim } = await import('./promotionalOffers.js');
+      await recordPaidOfferClaim({
+        offerId,
+        publicId: grantedTo,
+        orderId,
+        amountTzs: intent?.amount_tzs ?? 0,
+        premiumUntilMs: activated.premiumUntilMs,
+      });
+    }
+  }
   // A paid order unlocks ONLY the account that paid. It is never copied to other accounts
   // that share the phone number — that is how people got channels without paying.
   const { getUserPremiumRecord } = await import('./userDirectory.js');
