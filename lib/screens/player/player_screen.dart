@@ -18,6 +18,7 @@ import 'package:supasoka/widgets/channel_card.dart' show categoryPillLabel;
 import 'package:supasoka/widgets/player/native_stream_player.dart';
 import 'package:supasoka/widgets/player/player_chrome.dart';
 import 'package:supasoka/widgets/player/web_stream_player.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 /// Active [PlaybackSource] being played by [PlayerScreen].
 final ValueNotifier<PlaybackSource?> nowPlayingSource =
@@ -184,6 +185,9 @@ class PlayerScreen extends StatefulWidget {
 
   static bool _isOpen = false;
 
+  @visibleForTesting
+  static Future<void> Function(bool enabled)? debugWakelockToggleOverride;
+
   static Future<void> open(BuildContext context) async {
     if (_isOpen) return;
     _isOpen = true;
@@ -313,10 +317,23 @@ class _PlayerScreenState extends State<PlayerScreen>
     _scheduleHide();
   }
 
+  Future<void> _setKeepScreenOn(bool enabled) async {
+    if (enabled && (!mounted || _isExiting)) return;
+    try {
+      final override = PlayerScreen.debugWakelockToggleOverride;
+      if (override != null) {
+        await override(enabled);
+      } else {
+        await WakelockPlus.toggle(enable: enabled);
+      }
+    } catch (_) {}
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(_setKeepScreenOn(true));
     unawaited(_enterLandscapeMode());
     _scheduleHide();
     _startBuffer();
@@ -325,6 +342,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted && !_isExiting) {
+      unawaited(_setKeepScreenOn(true));
       unawaited(_streamController.play());
     }
   }
@@ -335,11 +353,15 @@ class _PlayerScreenState extends State<PlayerScreen>
     _surfaceTimer?.cancel();
     _surfaceTimer = Timer(const Duration(milliseconds: 450), () {
       if (!mounted || _isExiting) return;
+      unawaited(_setKeepScreenOn(true));
       unawaited(_streamController.play());
     });
   }
 
   void _startBuffer() {
+    if (!_isExiting) {
+      unawaited(_setKeepScreenOn(true));
+    }
     _rebufferTimer?.cancel();
     _bufferSafetyTimer?.cancel();
     _bufferSafetyTimer = Timer(const Duration(milliseconds: 1200), () {
@@ -404,11 +426,13 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   @override
   void dispose() {
+    _isExiting = true;
     WidgetsBinding.instance.removeObserver(this);
     _hideTimer?.cancel();
     _rebufferTimer?.cancel();
     _surfaceTimer?.cancel();
     _bufferSafetyTimer?.cancel();
+    unawaited(_setKeepScreenOn(false));
     unawaited(_restorePortraitMode());
     super.dispose();
   }
@@ -521,6 +545,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _activePlaybackRequestId++;
     nowPlayingSource.value = null;
     setState(() => _isExiting = true);
+    unawaited(_setKeepScreenOn(false));
     _hideTimer?.cancel();
     _surfaceTimer?.cancel();
     await Future<void>.delayed(const Duration(milliseconds: 280));

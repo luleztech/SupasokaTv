@@ -213,4 +213,33 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     nowPlayingSource.value = null;
   });
+
+  testWidgets('player keeps screen awake while open and releases on dispose', (
+    tester,
+  ) async {
+    final calls = <bool>[];
+    PlayerScreen.debugWakelockToggleOverride = (enabled) async {
+      calls.add(enabled);
+    };
+    addTearDown(() {
+      PlayerScreen.debugWakelockToggleOverride = null;
+      nowPlayingSource.value = null;
+    });
+
+    nowPlayingSource.value = null;
+    await tester.pumpWidget(const MaterialApp(home: PlayerScreen()));
+    expect(calls, isNotEmpty);
+    expect(calls.last, isTrue);
+
+    final countBeforeResume = calls.length;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(calls.length, greaterThan(countBeforeResume));
+    expect(calls.last, isTrue);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    expect(calls.last, isFalse);
+  });
 }
