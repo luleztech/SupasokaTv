@@ -234,9 +234,55 @@ export type CreateOfferInput = {
   notifyUsers?: boolean;
 };
 
+function dispatchOfferPushInBackground(offer: PromotionalOfferDto, subtitle: string): void {
+  void (async () => {
+    try {
+      const pushBody =
+        subtitle ||
+        (offer.offerType === 'free'
+          ? `Wahi sasa! Ofa ya bure kwa watumiaji ${offer.maxClaims} wa kwanza pekee.`
+          : `Wahi punguzo maalum la TZS ${offer.discountPriceTzs.toLocaleString()} kwa watumiaji ${offer.maxClaims} pekee.`);
+
+      const topicTask = sendPushToTopic({
+        title: offer.title,
+        body: pushBody,
+        target: 'free',
+      }).catch((err) => {
+        logger.warn({ err, offerId: offer.id }, 'offer_create_topic_push_failed');
+      });
+
+      const expiredTask = (async () => {
+        const expiredIds = await listExpiredPublicUserIds();
+        if (expiredIds.length === 0) return { sent: 0, failed: 0 };
+        return sendPushToMany({
+          publicIds: expiredIds,
+          title: offer.title,
+          body: pushBody,
+        });
+      })().catch((err) => {
+        logger.warn({ err, offerId: offer.id }, 'offer_create_expired_push_failed');
+        return { sent: 0, failed: 0 };
+      });
+
+      const [, expiredResult] = await Promise.all([topicTask, expiredTask]);
+      logger.info(
+        {
+          offerId: offer.id,
+          expiredSent: expiredResult.sent,
+          expiredFailed: expiredResult.failed,
+        },
+        'offer_create_push_complete',
+      );
+    } catch (e) {
+      logger.warn({ err: e, offerId: offer.id }, 'offer_create_push_failed');
+    }
+  })();
+}
+
 export async function createAdminOffer(input: CreateOfferInput): Promise<{
   offer: PromotionalOfferDto;
   pushSent: boolean;
+  pushQueued: boolean;
   serverNowMs: number;
 }> {
   const pool = getPool();
@@ -349,35 +395,15 @@ export async function createAdminOffer(input: CreateOfferInput): Promise<{
   }
 
   const offer = serializeOffer(createdRow, Date.now());
-  let pushSent = false;
+  const pushQueued = input.notifyUsers === true;
 
-  if (input.notifyUsers === true) {
-    try {
-      const pushBody =
-        subtitle ||
-        (offer.offerType === 'free'
-          ? `Wahi sasa! Ofa ya bure kwa watumiaji ${offer.maxClaims} wa kwanza pekee.`
-          : `Wahi punguzo maalum la TZS ${offer.discountPriceTzs.toLocaleString()} kwa watumiaji ${offer.maxClaims} pekee.`);
-      await sendPushToTopic({
-        title: offer.title,
-        body: pushBody,
-        target: 'free',
-      });
-      const expiredIds = await listExpiredPublicUserIds();
-      if (expiredIds.length > 0) {
-        await sendPushToMany({
-          publicIds: expiredIds,
-          title: offer.title,
-          body: pushBody,
-        });
-      }
-      pushSent = true;
-    } catch (e) {
-      logger.warn({ err: e, offerId: offer.id }, 'offer_create_push_failed');
-    }
+  if (pushQueued) {
+    // Dispatch FCM pushes in the background so saving the offer returns immediately
+    // instead of blocking on per-user FCM requests for all expired accounts.
+    dispatchOfferPushInBackground(offer, subtitle);
   }
 
-  return { offer, pushSent, serverNowMs: Date.now() };
+  return { offer, pushSent: pushQueued, pushQueued, serverNowMs: Date.now() };
 }
 
 export async function closeAdminOffer(offerId: string): Promise<PromotionalOfferDto | null> {

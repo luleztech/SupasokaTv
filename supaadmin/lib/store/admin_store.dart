@@ -1791,11 +1791,46 @@ class AdminStore extends ChangeNotifier {
       final err = decoded is Map ? decoded['error'] : null;
       throw Exception(err?.toString() ?? 'HTTP ${res.statusCode}');
     }
+    if (decoded is Map) {
+      final serverNow = (decoded['serverNowMs'] as num?)?.toInt();
+      if (serverNow != null && serverNow > 0) {
+        _offersServerClockOffsetMs =
+            serverNow - DateTime.now().millisecondsSinceEpoch;
+      }
+    }
     final offerMap = decoded is Map && decoded['offer'] is Map
         ? Map<String, dynamic>.from(decoded['offer'] as Map)
         : <String, dynamic>{};
     final created = PromotionalOffer.fromJson(offerMap);
-    await refreshOffers(silent: true);
+    // Apply optimistically right away so the modal closes instantly;
+    // sync the full list silently in the background.
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    _offers = <PromotionalOffer>[
+      created,
+      for (final existing in _offers)
+        if (existing.id != created.id)
+          existing.status == 'active'
+              ? PromotionalOffer(
+                  id: existing.id,
+                  title: existing.title,
+                  subtitle: existing.subtitle,
+                  offerType: existing.offerType,
+                  discountPriceTzs: existing.discountPriceTzs,
+                  originalPriceTzs: existing.originalPriceTzs,
+                  grantDurationMinutes: existing.grantDurationMinutes,
+                  expiresAtMs: existing.expiresAtMs,
+                  maxClaims: existing.maxClaims,
+                  claimedCount: existing.claimedCount,
+                  remainingClaims: existing.remainingClaims,
+                  status: 'closed',
+                  solidColor: existing.solidColor,
+                  createdAtMs: existing.createdAtMs,
+                  closedAtMs: existing.closedAtMs ?? nowMs,
+                )
+              : existing,
+    ];
+    notifyListeners();
+    unawaited(refreshOffers(silent: true));
     return created;
   }
 
