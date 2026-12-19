@@ -201,11 +201,12 @@ class AppNav extends ChangeNotifier {
   }
 }
 
-/// Bottom navigation indices (Home · Radio · Search · Unlock · Profile).
+/// Bottom navigation indices (Home · Ratiba · Radio · Search · Unlock · Profile).
 abstract final class AppTab {
   static const home = 0;
-  static const radio = 1;
-  static const search = 2;
-  static const unlock = 3;
-  static const profile = 4;
+  static const ratiba = 1;
+  static const radio = 2;
+  static const search = 3;
+  static const unlock = 4;
+  static const profile = 5;
 }

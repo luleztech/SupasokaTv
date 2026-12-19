@@ -66,6 +66,11 @@ import {
   getActiveOfferForUser,
   offerPlanId,
 } from '../../services/promotionalOffers';
+import {
+  fetchLiveMatches,
+  getMatchIncidents,
+  getRatibaForDate,
+} from '../../services/ratibaMatches';
 
 export const publicRouter = Router();
 
@@ -810,6 +815,49 @@ publicRouter.post('/offers/:id/checkout', async (req, res, next) => {
       ...startPaymentSuccessJson(out),
       offer,
       serverNowMs: Date.now(),
+    });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/** Live football schedule & scores (LiveScore + Tanzania NBC Premier League). */
+publicRouter.get('/ratiba', async (req, res, next) => {
+  try {
+    const dateParam = typeof req.query.date === 'string' ? req.query.date : undefined;
+    const out = await getRatibaForDate(dateParam);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({ ok: true, ...out });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/** Live-only football matches right now across all leagues + Tanzania Premier League. */
+publicRouter.get('/ratiba/live', async (_req, res, next) => {
+  try {
+    const matches = await fetchLiveMatches();
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({
+      ok: true,
+      serverNowMs: Date.now(),
+      liveCount: matches.length,
+      matches,
+    });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/** Live match events (goals, scorers, assists, penalties, cards) for a single match. */
+publicRouter.get('/ratiba/matches/:id/incidents', async (req, res, next) => {
+  try {
+    const incidents = await getMatchIncidents(String(req.params.id ?? ''));
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({
+      ok: true,
+      matchId: String(req.params.id ?? ''),
+      incidents,
     });
   } catch (e) {
     next(e);

@@ -83,6 +83,35 @@ export function checkPushConfiguration(): { ok: true } {
   return { ok: true };
 }
 
+export async function sendPushToRawTopic(input: {
+  topic: string;
+  title: string;
+  body: string;
+  data?: Record<string, string>;
+  ttlMs?: number;
+}): Promise<{ topic: string; messageId: string }> {
+  ensureFirebaseApp();
+  const topic = input.topic.trim().replace(/[^a-zA-Z0-9\-_.~%]/g, '_');
+  const title = input.title.trim();
+  const body = input.body.trim();
+  if (!topic) throw new Error('topic is required');
+  if (!title) throw new Error('title is required');
+
+  const messageId = await getMessaging().send({
+    topic,
+    notification: { title, body },
+    data: {
+      source: 'supasoka_ratiba',
+      ...(input.data ?? {}),
+    },
+    android: {
+      ...androidPushConfig,
+      ttl: input.ttlMs ?? 15 * 60 * 1000,
+    },
+  });
+  return { topic, messageId };
+}
+
 export async function sendPushToTopic(input: {
   title: string;
   body: string;

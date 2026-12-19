@@ -13,6 +13,10 @@ const _androidChannelDescription = 'Match alerts and app updates';
 final _localNotifications = FlutterLocalNotificationsPlugin();
 const _prefsNotifPrompted = 'supasoka_notif_prompted_v1';
 const _prefsDirectTopic = 'supasoka_direct_user_topic_v1';
+const _prefsGoalAlertsAll = 'supasoka_goal_alerts_all_v1';
+const _prefsFollowedMatches = 'supasoka_followed_goal_matches_v1';
+const _topicGoalAlertsAll = 'goal_alerts_all';
+const _topicGoalAlertsTanzania = 'goal_alerts_tanzania';
 
 bool _firebaseReady = false;
 
@@ -35,6 +39,9 @@ class PushNotificationService {
 
   static bool get isReady => _firebaseReady;
 
+  /// Emits `'ratiba'` (etc.) when the user taps a push notification that targets a tab.
+  static final ValueNotifier<String?> pendingOpenTab = ValueNotifier<String?>(null);
+
   static Future<void> initialize() async {
     if (!_pushSupported) return;
 
@@ -53,7 +60,7 @@ class PushNotificationService {
 
     const androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
     const initSettings = InitializationSettings(android: androidSettings);
-    await _localNotifications.initialize(initSettings);
+    await _localNotifications.initialize(settings: initSettings);
 
     const androidChannel = AndroidNotificationChannel(
       _androidChannelId,
@@ -72,9 +79,10 @@ class PushNotificationService {
       sound: true,
     );
 
-    await messaging.getToken();
+    await messaging.register();
 
     await messaging.subscribeToTopic('all_users');
+    await _syncSavedGoalAlertTopics();
 
     FirebaseMessaging.onMessage.listen(_showForegroundNotification);
     FirebaseMessaging.onMessageOpenedApp.listen(_logOpenedNotification);
@@ -107,8 +115,9 @@ class PushNotificationService {
         settings.authorizationStatus == AuthorizationStatus.provisional;
     if (allowed) {
       final messaging = FirebaseMessaging.instance;
-      await messaging.getToken();
+      await messaging.register();
       await messaging.subscribeToTopic('all_users');
+      await _syncSavedGoalAlertTopics();
     }
     return allowed;
   }
@@ -128,16 +137,92 @@ class PushNotificationService {
     const details = NotificationDetails(android: android);
 
     await _localNotifications.show(
-      message.hashCode,
-      n.title ?? 'Supasoka',
-      n.body ?? '',
-      details,
+      id: message.hashCode,
+      title: n.title ?? 'Supasoka',
+      body: n.body ?? '',
+      notificationDetails: details,
       payload: jsonEncode(message.data),
     );
   }
 
   static void _logOpenedNotification(RemoteMessage message) {
     if (kDebugMode) debugPrint('Notification opened');
+    final openTab = message.data['openTab']?.toString().trim();
+    if (openTab != null && openTab.isNotEmpty) {
+      pendingOpenTab.value = openTab;
+    }
+  }
+
+  static String _matchGoalTopic(String matchId) {
+    final clean = matchId.trim().replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    return 'match_goal_$clean';
+  }
+
+  static Future<void> _syncSavedGoalAlertTopics() async {
+    if (!_firebaseReady) return;
+    final messaging = FirebaseMessaging.instance;
+    final enabled = await isGlobalGoalAlertsEnabled();
+    if (enabled) {
+      await messaging.subscribeToTopic(_topicGoalAlertsAll);
+      await messaging.subscribeToTopic(_topicGoalAlertsTanzania);
+    } else {
+      await messaging.unsubscribeFromTopic(_topicGoalAlertsAll);
+      await messaging.unsubscribeFromTopic(_topicGoalAlertsTanzania);
+    }
+  }
+
+  static Future<bool> isGlobalGoalAlertsEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_prefsGoalAlertsAll) ?? true;
+  }
+
+  static Future<void> setGlobalGoalAlertsEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefsGoalAlertsAll, enabled);
+    if (!_firebaseReady) return;
+    final messaging = FirebaseMessaging.instance;
+    if (enabled) {
+      await messaging.subscribeToTopic(_topicGoalAlertsAll);
+      await messaging.subscribeToTopic(_topicGoalAlertsTanzania);
+    } else {
+      await messaging.unsubscribeFromTopic(_topicGoalAlertsAll);
+      await messaging.unsubscribeFromTopic(_topicGoalAlertsTanzania);
+    }
+  }
+
+  static Future<Set<String>> getFollowedMatchIds() async {
+    final prefs = await SharedPreferences.getInstance();
+    final list = prefs.getStringList(_prefsFollowedMatches) ?? const <String>[];
+    return list.toSet();
+  }
+
+  static Future<bool> toggleMatchGoalAlert(String matchId) async {
+    final id = matchId.trim();
+    if (id.isEmpty) return false;
+    final prefs = await SharedPreferences.getInstance();
+    final current = (prefs.getStringList(_prefsFollowedMatches) ?? const <String>[]).toList();
+    final already = current.contains(id);
+    if (already) {
+      current.remove(id);
+    } else {
+      current.add(id);
+      if (current.length > 80) {
+        current.removeRange(0, current.length - 80);
+      }
+    }
+    await prefs.setStringList(_prefsFollowedMatches, current);
+
+    if (_firebaseReady) {
+      final topic = _matchGoalTopic(id);
+      try {
+        if (already) {
+          await FirebaseMessaging.instance.unsubscribeFromTopic(topic);
+        } else {
+          await FirebaseMessaging.instance.subscribeToTopic(topic);
+        }
+      } catch (_) {}
+    }
+    return !already;
   }
 
   static Future<void> syncAudienceTopics({required bool isPremium}) async {

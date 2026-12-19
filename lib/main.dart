@@ -14,6 +14,7 @@ import 'package:supasoka/services/ipv4_http.dart';
 import 'package:supasoka/services/push_notification_service.dart';
 import 'package:supasoka/services/radio_catalog_service.dart';
 import 'package:supasoka/services/radio_player_controller.dart';
+import 'package:supasoka/services/ratiba_service.dart';
 import 'package:supasoka/services/user_identity.dart';
 import 'package:supasoka/services/premium_recovery.dart';
 import 'package:supasoka/services/promotional_offer_service.dart';
@@ -132,6 +133,7 @@ class SupasokaApp extends StatelessWidget {
         ChangeNotifierProvider.value(value: themeController),
         ChangeNotifierProvider.value(value: contentStore),
         ChangeNotifierProvider(create: (_) => AppNav()),
+        ChangeNotifierProvider(create: (_) => RatibaStore()),
         ChangeNotifierProvider(
           create: (_) => RadioCatalogStore()..ensureLoaded(),
         ),

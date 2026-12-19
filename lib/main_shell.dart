@@ -6,8 +6,11 @@ import 'package:supasoka/screens/home_screen.dart';
 import 'package:supasoka/screens/payment_screen.dart';
 import 'package:supasoka/screens/profile_screen.dart';
 import 'package:supasoka/screens/radio_screen.dart';
+import 'package:supasoka/screens/ratiba_screen.dart';
 import 'package:supasoka/screens/search_screen.dart';
 import 'package:supasoka/services/content_store.dart';
+import 'package:supasoka/services/push_notification_service.dart';
+import 'package:supasoka/services/ratiba_service.dart';
 import 'package:supasoka/services/subscription_store.dart';
 import 'package:supasoka/theme/app_theme.dart';
 import 'package:supasoka/theme/app_typography.dart';
@@ -37,7 +40,9 @@ class _MainShellState extends State<MainShell> {
         unawaited(cs.pollConfigMeta());
         unawaited(SubscriptionStore.syncPremiumFromBackend());
       }
+      _consumePendingPushTab();
     });
+    PushNotificationService.pendingOpenTab.addListener(_consumePendingPushTab);
     // Config meta is cheap; premium sync is heavier — keep it out of the fast poll.
     _configPoll = Timer.periodic(const Duration(seconds: 3), (_) {
       if (!mounted) return;
@@ -48,8 +53,19 @@ class _MainShellState extends State<MainShell> {
     });
   }
 
+  void _consumePendingPushTab() {
+    if (!mounted) return;
+    final target = PushNotificationService.pendingOpenTab.value;
+    if (target == 'ratiba') {
+      PushNotificationService.pendingOpenTab.value = null;
+      context.read<AppNav>().setTab(AppTab.ratiba);
+      unawaited(context.read<RatibaStore>().ensureInitialized());
+    }
+  }
+
   @override
   void dispose() {
+    PushNotificationService.pendingOpenTab.removeListener(_consumePendingPushTab);
     _configPoll?.cancel();
     super.dispose();
   }
@@ -79,6 +95,7 @@ class _MainShellState extends State<MainShell> {
                   index: nav.currentTab,
                   children: const [
                     HomeScreen(key: ValueKey('home_tab')),
+                    RatibaScreen(key: ValueKey('ratiba_tab')),
                     RadioScreen(key: ValueKey('radio_tab')),
                     SearchScreen(key: ValueKey('search_tab')),
                     PaymentScreen(
@@ -132,7 +149,11 @@ class _MainShellState extends State<MainShell> {
   void _onTabTap(BuildContext context, int i) {
     final changed = context.read<AppNav>().setTab(i);
     if (!changed) return;
-    // Radio tab is 100% free and opens immediately from the bundled Tanzania catalog.
+    // Ratiba & Radio tabs are 100% free and open immediately without splash blocking.
+    if (i == AppTab.ratiba) {
+      unawaited(context.read<RatibaStore>().ensureInitialized());
+      return;
+    }
     if (i == AppTab.radio) return;
     final store = context.read<ContentStore>();
     // Every tab opens with the splash loader while content (and, for the
@@ -158,6 +179,7 @@ class _NavDef {
 
 const _navItems = <_NavDef>[
   _NavDef(AppTab.home, 'Nyumbani', Ionicons.home_outline, Ionicons.home),
+  _NavDef(AppTab.ratiba, 'Ratiba', Ionicons.football_outline, Ionicons.football),
   _NavDef(AppTab.radio, 'Redio', Ionicons.radio_outline, Ionicons.radio),
   _NavDef(AppTab.search, 'Tafuta', Ionicons.search_outline, Ionicons.search),
   _NavDef(AppTab.unlock, 'Fungua', Ionicons.key_outline, Ionicons.key),
@@ -268,18 +290,24 @@ class _NavButton extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 4),
-          AnimatedDefaultTextStyle(
-            duration: const Duration(milliseconds: 220),
-            style:
-                inter(
-                  10.5,
-                  weight: selected ? FontWeight.w800 : FontWeight.w600,
-                ).copyWith(
-                  color: selected ? _active : _muted,
-                  height: 1,
-                  letterSpacing: 0.2,
-                ),
-            child: Text(item.label, maxLines: 1),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: AnimatedDefaultTextStyle(
+                duration: const Duration(milliseconds: 220),
+                style:
+                    inter(
+                      10,
+                      weight: selected ? FontWeight.w800 : FontWeight.w600,
+                    ).copyWith(
+                      color: selected ? _active : _muted,
+                      height: 1,
+                      letterSpacing: 0.1,
+                    ),
+                child: Text(item.label, maxLines: 1),
+              ),
+            ),
           ),
         ],
       ),
